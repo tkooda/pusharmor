@@ -897,6 +897,29 @@ test("an automatic reply that did not go through is sent again by itself 15 s la
   assert.equal(w.take(a.id).length, 1);
 });
 
+test("an unsent reply is not sent again by itself after an hour; a later send still goes through", async () => {
+  const { w, a, b, clock } = await setup();
+  await refresh(a, b);
+  await a.e.pairStart(b.id);
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  await deliver(w, b);
+  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 15_000);
+  clock.t += 3_600_000;
+  b.p.alarms.delete("pair:" + a.id); // the alarm fires an hour after the first failure
+  await b.e.sendReply(a.id);
+  assert.equal((await getEntry(b.p.storageLocal, a.id))!.last_result, "failed");
+  assert.equal(b.p.alarms.has("pair:" + a.id), false);
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 429, body: { error: "rate limited", retry_after: 120 }, headers: { "Retry-After": "120" }, times: 1 });
+  await b.e.sendReply(a.id); // a server wait after the hour does not send again by itself either
+  assert.equal(b.p.alarms.has("pair:" + a.id), false);
+  clock.t += 120_000;
+  await b.e.sendReply(a.id); // the extension opens or the user taps
+  const after = (await getEntry(b.p.storageLocal, a.id))!;
+  assert.equal(after.state, "replied");
+  assert.equal(after.unsent, false);
+  assert.equal(w.take(a.id).length, 1);
+});
+
 test("failed automatic reply stays prompted with authorized and unsent; sweep re-sends the same r_X", async () => {
   const { w, a, b, clock } = await setup();
   await refresh(a, b);
