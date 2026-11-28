@@ -311,6 +311,7 @@ describe("file host", () => {
     const b = (await r1.json()) as { error: string; retry_after: number };
     expect(b.error).toBe("files paused");
     expect((Math.floor(Date.now() / 1000) + b.retry_after) % 86400).toBe(0);
+    expect(r1.headers.get("Retry-After")).toBe(String(b.retry_after));
     store.gets.length = 0;
     const r2 = await get("/" + newKey());
     expect(r2.status).toBe(503);

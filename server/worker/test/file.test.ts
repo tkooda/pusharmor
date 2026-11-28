@@ -326,6 +326,7 @@ describe("check 8: pause vars and storage cap", () => {
     expect(r1.status).toBe(503);
     expect(r1.body.error).toBe("files paused");
     const ra = r1.body.retry_after as number;
+    expect(r1.res.headers.get("Retry-After")).toBe(String(ra));
     const now = Math.floor(Date.now() / 1000);
     expect(now + ra - ((now + ra) % 86400)).toBe(now + ra);
     const r2 = await upload({ peer: a });

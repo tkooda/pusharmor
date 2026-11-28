@@ -13,7 +13,7 @@ export function errorResponse(e: ApiError): Response {
   const body: Record<string, unknown> = { error: e.word };
   if (e.extra) for (const [k, v] of Object.entries(e.extra)) if (!k.startsWith("_")) body[k] = v;
   const headers: Record<string, string> = {};
-  if (e.status === 429) headers["Retry-After"] = String(body.retry_after);
+  if (e.status === 429 || typeof body.retry_after === "number") headers["Retry-After"] = String(body.retry_after);
   return json(e.status, body, headers);
 }
 
