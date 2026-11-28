@@ -1246,6 +1246,52 @@ final class StateMachineTests: XCTestCase {
         XCTAssertEqual(w.take(n.id).count, 1)
     }
 
+    /// An automatic reply the relay server did not send is sent again by itself 15 s later.
+    func testUnsentAutoReplyResentAfter15s() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        final class Waits: @unchecked Sendable {
+            let lock = NSLock()
+            var all: [Double] = []
+            var go: CheckedContinuation<Void, Never>?
+            func sleep(_ d: Double) async {
+                await withCheckedContinuation { c in lock.lock(); all.append(d); go = c; lock.unlock() }
+            }
+            func release() -> Bool {
+                lock.lock(); let c = go; go = nil; lock.unlock()
+                c?.resume()
+                return c != nil
+            }
+        }
+        let waits = Waits()
+        x.core.replyRetrySleep = { await waits.sleep($0) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}")
+        _ = await x.core.receive(commit, mode: .drain)
+        let e = try x.core.store.pairing(n.id)!
+        XCTAssertTrue(e.unsent)
+        XCTAssertEqual(e.state, .prompted)
+        XCTAssertEqual(w.inbox[n.id.text]?.count ?? 0, 0)
+        var tries = 0
+        while !waits.release() && tries < 200 {                        // the resend waits 15 s
+            tries += 1
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(waits.all, [15])
+        tries = 0
+        while try x.core.store.pairing(n.id)?.state != .replied && tries < 200 {
+            tries += 1
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(try x.core.store.pairing(n.id)!.state, .replied)
+        XCTAssertFalse(try x.core.store.pairing(n.id)!.unsent)
+        XCTAssertEqual(try x.core.store.pairing(n.id)!.r, e.r)
+        XCTAssertEqual(w.take(n.id).count, 1)
+        XCTAssertEqual(waits.all, [15])
+    }
+
     /// N committed, then X replied: plain waiting until 2 minutes pass with no answer, then the
     /// no-reply error, also after a reload. Automatic resends keep the window; Try again
     /// re-sends at once (no 60 s gate) and starts a new window.

@@ -250,7 +250,41 @@ extension Core {
             }
             try store.savePairing(cur)
         }
+        if res != .sent && !nse { startReplyRetry(e.peerId) }
         return res
+    }
+
+    /// X in the app: an unsent authorized reply is sent again by itself, after 15 s and then less
+    /// often (see replyRetryDelays), or at not_before when the relay server set one. Stops on
+    /// "sent", or when the entry is gone or no longer authorized and unsent. A new entry for the
+    /// same peer is sent by the same task.
+    func startReplyRetry(_ peer: PeerId) {
+        replyRetryLock.lock()
+        let started = replyRetrying.insert(peer).inserted
+        replyRetryLock.unlock()
+        guard started else { return }
+        Task {
+            defer {
+                replyRetryLock.lock()
+                replyRetrying.remove(peer)
+                replyRetryLock.unlock()
+            }
+            var tries = 0
+            while true {
+                guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { return }
+                let now = clock()
+                let wait: Int64
+                if now < e.notBefore {
+                    wait = e.notBefore - now
+                } else {
+                    wait = Core.replyRetryDelays[min(tries, Core.replyRetryDelays.count - 1)]
+                    tries += 1
+                }
+                await replyRetrySleep(Double(wait))
+                guard let cur = try? store.pairing(peer), cur.role == .x, cur.authorized, cur.unsent else { return }
+                if await sendReply(cur) == .sent { return }
+            }
+        }
     }
 
     /// N: send the open (r_N kept until the pairing ends).

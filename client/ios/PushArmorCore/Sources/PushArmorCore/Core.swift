@@ -54,6 +54,13 @@ public final class Core: @unchecked Sendable {
     /// One removal check at a time.
     let confirmLock = NSLock()
     var confirming = false
+    /// Waits between automatic resends of an unsent pairing reply (the last one repeats).
+    static let replyRetryDelays: [Int64] = [15, 30, 60, 120, 300]
+    /// The wait before an automatic reply resend; a test replaces it.
+    public var replyRetrySleep: @Sendable (Double) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
+    /// Peers with a reply resend task running (one per peer).
+    let replyRetryLock = NSLock()
+    var replyRetrying: Set<PeerId> = []
 
     public init(store: Store, api: APIClient, keys: DeviceKeys, hooks: PlatformHooks? = nil,
                 clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }) {
