@@ -78,4 +78,34 @@ class Devices25Test {
         for (s in senders) { s.fetch(); s.pairing.tapPair(n.id, t0); s.runPairSends(t0); n.deliver(t0) }
         assertEquals(senders.map { it.id }.toSet(), n.store.pairings().map { it.peerId }.toSet())
     }
+
+    @Test fun aRenameAcross30DevicesSplitsAt24PerCall() {
+        val ids = (1..30).map { "id$it" }
+        val sizes = ArrayList<Pair<Int, Int>>()
+        val api = object : Api by n.api {
+            override fun rename(names: Map<String, String>, messages: Map<String, String>): ApiResult<Map<String, String>> {
+                sizes.add(names.size to messages.size)
+                return ApiResult.Ok(messages.mapValues { "sent" })
+            }
+        }
+        val r = api.renameChunked(ids.associateWith { "n$it" }, ids.associateWith { "m$it" }) as ApiResult.Ok
+        assertEquals(listOf(24 to 24, 6 to 6), sizes)
+        assertEquals(ids.toSet(), r.value.keys)
+    }
+
+    @Test fun aSendTo30DevicesSplitsAt24PerCallAndMarksALaterFailedCall() {
+        val ids = (1..30).map { "id$it" }
+        val sizes = ArrayList<Int>()
+        val api = object : Api by n.api {
+            override fun send(messages: Map<String, String>): ApiResult<Map<String, String>> {
+                sizes.add(messages.size)
+                return if (sizes.size == 1) ApiResult.Ok(messages.mapValues { "sent" }) else ApiResult.Network
+            }
+        }
+        val r = api.sendChunked(ids.associateWith { "m$it" }) as ApiResult.Ok
+        assertEquals(listOf(24, 6), sizes)
+        assertEquals(ids.toSet(), r.value.keys)
+        assertEquals(24, r.value.values.count { it == "sent" })
+        assertEquals(6, r.value.values.count { it == "failed" })
+    }
 }

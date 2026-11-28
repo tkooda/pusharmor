@@ -52,6 +52,38 @@ object ClockSkew {
     }
 }
 
+/**
+ * Rename call: the relay server takes at most [DeleteSync.MAX_TARGETS] names and messages per call and the calls are
+ * independent, so [names] and [messages] go in chunks of that size. Returns the first failed reply, else every reply word.
+ */
+fun Api.renameChunked(names: Map<String, String>, messages: Map<String, String>): ApiResult<Map<String, String>> {
+    if (messages.size <= DeleteSync.MAX_TARGETS) return rename(names, messages)
+    val words = LinkedHashMap<String, String>()
+    for (ids in messages.keys.chunked(DeleteSync.MAX_TARGETS)) {
+        when (val r = rename(names.filterKeys { it in ids }, messages.filterKeys { it in ids })) {
+            is ApiResult.Ok -> words.putAll(r.value)
+            else -> return r
+        }
+    }
+    return ApiResult.Ok(words)
+}
+
+/**
+ * Send call: at most [DeleteSync.MAX_TARGETS] messages per call. A failed first call returns its reply; after a call
+ * that went through, the devices of a failed later call get "failed".
+ */
+fun Api.sendChunked(messages: Map<String, String>): ApiResult<Map<String, String>> {
+    if (messages.size <= DeleteSync.MAX_TARGETS) return send(messages)
+    val words = LinkedHashMap<String, String>()
+    for (ids in messages.keys.chunked(DeleteSync.MAX_TARGETS)) {
+        when (val r = send(messages.filterKeys { it in ids })) {
+            is ApiResult.Ok -> words.putAll(r.value)
+            else -> if (words.isEmpty()) return r else ids.forEach { words[it] = "failed" }
+        }
+    }
+    return ApiResult.Ok(words)
+}
+
 /** Send of url / text / tel to recipients (section 4 send pipeline). */
 class SendFlow(private val store: LocalStore, me: Identity, private val api: Api, private val effects: Effects) {
     private val outbox = Outbox(store, me)
@@ -68,7 +100,7 @@ class SendFlow(private val store: LocalStore, me: Identity, private val api: Api
         val total = allSet(store.peers()).size
         val peers = recipientIds.mapNotNull { store.peer(it) }.filter { it.pinned }
         val body = MessageBody.content(type, value, MessageBody.newId())
-        val r = ClockSkew.run({ peers.associate { it.id to outbox.simple(it, body).message }.also { onStep(Step.ENCRYPTED) } }) { api.send(it) }
+        val r = ClockSkew.run({ peers.associate { it.id to outbox.simple(it, body).message }.also { onStep(Step.ENCRYPTED) } }) { api.sendChunked(it) }
         return when (r) {
             is ApiResult.Ok -> {
                 val id = store.insertHistory(HistoryRow(direction = Direction.SENT, peerId = null, type = type.key, content = value, at = now, read = true, results = r.value, msgId = body.msgId))
@@ -84,7 +116,7 @@ class SendFlow(private val store: LocalStore, me: Identity, private val api: Api
         val total = allSet(store.peers()).size
         val peers = recipientIds.mapNotNull { store.peer(it) }.filter { it.pinned }
         val body = MessageBody.File(file, MessageBody.newId())
-        val r = ClockSkew.run({ peers.associate { it.id to outbox.simple(it, body).message }.also { onStep(Step.ENCRYPTED) } }) { api.send(it) }
+        val r = ClockSkew.run({ peers.associate { it.id to outbox.simple(it, body).message }.also { onStep(Step.ENCRYPTED) } }) { api.sendChunked(it) }
         return when (r) {
             is ApiResult.Ok -> {
                 val id = store.insertHistory(HistoryRow(direction = Direction.SENT, peerId = null, type = HistoryRow.FILE, content = file.toJson(), at = now, read = true, results = r.value, msgId = body.msgId))

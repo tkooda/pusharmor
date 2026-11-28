@@ -31,6 +31,7 @@ import com.pusharmor.protocol.allSet
 import com.pusharmor.protocol.engine.ApiResult
 import com.pusharmor.protocol.engine.ClockSkew
 import com.pusharmor.protocol.engine.Outbox
+import com.pusharmor.protocol.engine.renameChunked
 import com.pusharmor.store.PaDatabase
 import com.pusharmor.store.SelfEntity
 import com.pusharmor.store.toPeer
@@ -527,7 +528,7 @@ class Session(private val g: Graph) {
                 ClockSkew.run({
                     val built = g.store.allowSet().mapNotNull { g.store.peer(it)?.takeIf { p -> p.pinned } }.associate { it.id to outbox.rename(it) }
                     built.mapValues { it.value.nameEntry!! } to built.mapValues { it.value.message }
-                }) { (names, m) -> g.client.rename(names, m) }
+                }) { (names, m) -> g.client.renameChunked(names, m) }
             }
         } catch (t: Throwable) {
             dao.setSelfName(self.name) // the call threw: the old name stays, so a retry sends again
