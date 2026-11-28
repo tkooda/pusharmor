@@ -1671,9 +1671,9 @@ export class Engine {
     const names = await Promise.all(ids.map((id) => this.peerName(id)));
     const stage = (cap: string, done: number) => this.p.storageSession.set({ [BUSY]: { cap, done, total: 4 } });
     await stage(STEP.encryptingFor(names), 1);
-    const build = async () => {
+    const build = (slice: string[]) => async () => {
       const m: Record<string, string> = {};
-      for (const id of ids) {
+      for (const id of slice) {
         const peer = (await this.db.peer(id))!;
         const n = await this.db.reserveN(id);
         m[id] = await encodeInner({
@@ -1691,10 +1691,13 @@ export class Engine {
     let results: Record<string, string> = {};
     let error: string | undefined;
     try {
-      const r = await this.api.call("POST", "/send", { signer: this.signerOf(self), build, onRetry: (a) => stage(DEL_CAP.retry(a, 1 + SERVER_RETRY_DELAYS_MS.length), 2) });
-      await stage(STEP.sendingTo(names), 3);
-      await this.afterSignedReply(r);
-      if (r.json.r && typeof r.json.r === "object") results = r.json.r as Record<string, string>;
+      // at most MAX_MAP devices per call
+      for (let i = 0; i < ids.length; i += MAX_MAP) {
+        const r = await this.api.call("POST", "/send", { signer: this.signerOf(self), build: build(ids.slice(i, i + MAX_MAP)), onRetry: (a) => stage(DEL_CAP.retry(a, 1 + SERVER_RETRY_DELAYS_MS.length), 2) });
+        await stage(STEP.sendingTo(names), 3);
+        await this.afterSignedReply(r);
+        if (r.json.r && typeof r.json.r === "object") results = { ...results, ...(r.json.r as Record<string, string>) };
+      }
     } catch (e) {
       await this.callFailure(e);
       error = failText("send", e, { selfKept: !!(await this.self()) });
@@ -1954,7 +1957,7 @@ export class Engine {
    * Builds m for every id in the allow list (plus named extra ids that hold a
    * pin). mk returns the message content for one peer and its reserved n.
    */
-  private async buildM(self: SelfKeys, mk: (p: PeerRow, n: number) => Promise<Content>, extra: string[]): Promise<Record<string, string>> {
+  private async buildM(self: SelfKeys, mk: (p: PeerRow, n: number) => Promise<Content>, extra: string[], only?: Set<string>): Promise<Record<string, string>> {
     const m: Record<string, string> = {};
     const peers = await this.allowList();
     for (const id of extra) {
@@ -1962,6 +1965,7 @@ export class Engine {
       if (p && p.pinned && p.pairing_id && !peers.some((q) => q.id === id)) peers.push(p);
     }
     for (const p of peers) {
+      if (only && !only.has(p.id)) continue;
       const n = await this.db.reserveN(p.id);
       m[p.id] = await encodeInner({
         signKey: self.sign.privateKey,
@@ -2077,21 +2081,41 @@ export class Engine {
     // the same name: nothing to tell the other devices
     if (name === (await this.myName())) return;
     let names: Record<string, string> = {};
-    await this.allowListCall(
-      "PATCH",
-      "/peers/" + self.id,
-      self,
-      (m) => {
-        const body = { name: names, m };
-        names = {};
-        return body;
-      },
-      async (p, n) => {
-        const entry = await makeNameEntry(self.sign.privateKey, self.id, p.id, p.pairing_id!, n, name);
-        names[p.id] = await sealNameEntry(entry, p.id, p.enc_pub);
-        return { type: "rename", entry };
-      },
-    );
+    const mk = async (p: PeerRow, n: number): Promise<Content> => {
+      const entry = await makeNameEntry(self.sign.privateKey, self.id, p.id, p.pairing_id!, n, name);
+      names[p.id] = await sealNameEntry(entry, p.id, p.enc_pub);
+      return { type: "rename", entry };
+    };
+    const ids = (await this.allowList()).map((p) => p.id);
+    if (ids.length <= MAX_MAP) {
+      await this.allowListCall(
+        "PATCH",
+        "/peers/" + self.id,
+        self,
+        (m) => {
+          const body = { name: names, m };
+          names = {};
+          return body;
+        },
+        mk,
+      );
+    } else {
+      // the calls are independent: at most MAX_MAP devices per call
+      for (let i = 0; i < ids.length; i += MAX_MAP) {
+        const part = new Set(ids.slice(i, i + MAX_MAP));
+        const build = async () => {
+          names = {};
+          const m = await this.buildM(self, mk, [], part);
+          return { name: names, m };
+        };
+        try {
+          await this.afterSignedReply(await this.api.call("PATCH", "/peers/" + self.id, { signer: this.signerOf(self), build }));
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 401 && e.error === "unknown peer") await this.removalSignal("removed");
+          throw e;
+        }
+      }
+    }
     await this.db.setMeta("my_name", name);
   }
 

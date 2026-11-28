@@ -74,3 +74,56 @@ test("30 devices: all 29 others are kept from the list and all 29 allow entries 
   assert.deepEqual(peers, ids);
   assert.deepEqual(([...(a.p.storageLocal.data[ALLOW_SET] as string[])]).sort(), ids);
 });
+
+test("30 devices: a rename is split into calls of at most 24 devices that together cover all 29 others", async () => {
+  const clock = new Clock();
+  const w = new MockWorker(clock);
+  const a = await device(w, clock);
+  const others: Device[] = [];
+  for (let i = 0; i < 29; i++) {
+    const b = await device(w, clock);
+    await pairAndApprove(w, a, b);
+    others.push(b);
+    clock.t += 120_000;
+  }
+  await refresh(a);
+  const path = "/v1/peers/" + a.id;
+  const n0 = w.calls.filter((c) => c.method === "PATCH" && c.path === path).length;
+  await a.e.rename("Desk");
+  const calls = w.calls.filter((c) => c.method === "PATCH" && c.path === path).slice(n0);
+  assert.equal(calls.length, 2);
+  const all: string[] = [];
+  for (const c of calls) {
+    const ks = mKeys(c.body);
+    assert.ok(ks.length <= 24);
+    assert.deepEqual(Object.keys((c.body as { name: Record<string, string> }).name).sort(), ks);
+    all.push(...ks);
+  }
+  assert.deepEqual(all.sort(), others.map((b) => b.id).sort());
+});
+
+test("30 devices: a send to all 29 others is split into calls of at most 24 devices and all are sent", async () => {
+  const clock = new Clock();
+  const w = new MockWorker(clock);
+  const a = await device(w, clock);
+  const others: Device[] = [];
+  for (let i = 0; i < 29; i++) {
+    const b = await device(w, clock);
+    await pairAndApprove(w, a, b);
+    others.push(b);
+    clock.t += 120_000;
+  }
+  await refresh(a);
+  const n0 = w.calls.filter((c) => c.path === "/v1/send").length;
+  const r = await a.e.send("hello", "auto", "all");
+  const calls = w.calls.filter((c) => c.path === "/v1/send").slice(n0);
+  assert.equal(calls.length, 2);
+  const all: string[] = [];
+  for (const c of calls) {
+    const ks = mKeys(c.body);
+    assert.ok(ks.length <= 24);
+    all.push(...ks);
+  }
+  assert.deepEqual(all.sort(), others.map((b) => b.id).sort());
+  assert.equal(r.sent, 29);
+});

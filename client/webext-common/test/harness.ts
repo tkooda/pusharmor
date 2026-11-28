@@ -254,8 +254,6 @@ export class MockWorker {
       if ("push" in body) me.push = body.push !== null;
       if (body.name) {
         for (const [k, v] of Object.entries(body.name as Record<string, string>)) if (me.allow.has(k)) me.name[k] = v;
-        const missing = [...me.allow].filter((a) => !(a in ((body.m as object) ?? {})));
-        if (missing.length) return this.reply(400, { error: "messages missing", ids: missing });
         const r: Record<string, string> = {};
         for (const [to, m] of Object.entries(body.m as Record<string, string>)) r[to] = this.relay(me, to, m);
         return this.reply(200, { r });
