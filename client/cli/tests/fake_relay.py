@@ -265,5 +265,7 @@ class Net:
             out["removed"], self.peers[me]["rm"] = self.peers[me]["rm"], {}
         return out
 
-    def reply(self, status, obj):
-        return status, {"pa-epoch": str((int(time.time() * 1000) + self.clock_ms) // 1000)}, json.dumps(obj).encode()
+    def reply(self, status, obj, headers=None):
+        h = {"pa-epoch": str((int(time.time() * 1000) + self.clock_ms) // 1000)}
+        h.update(headers or {})
+        return status, h, json.dumps(obj).encode()

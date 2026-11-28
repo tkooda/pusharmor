@@ -1249,14 +1249,14 @@ def test_a_commit_sent_again_shows_one_notice_per_run(net, tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("status, body, slept, code", [
-    (429, {"error": "rate limited", "retry_after": 60}, [], pa.EXIT_TEMP),
+    (429, {"error": "rate limited"}, [], pa.EXIT_TEMP),
     (503, {}, [1], pa.EXIT_TEMP), (0, None, [1], pa.EXIT_TEMP)])
 def test_devices_does_not_wait_for_a_busy_relay_server(status, body, slept, code, net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
     waits = []
     monkeypatch.setattr(pa.time, "sleep", waits.append)
     if status:
-        net.hooks[("GET", "peers")] = lambda *x: net.reply(status, body)
+        net.hooks[("GET", "peers")] = lambda *x: net.reply(status, body, {"retry-after": "60"} if status == 429 else None)
     else:
         def down(*x):
             raise OSError("down")
@@ -1278,7 +1278,7 @@ def test_devices_does_not_wait_when_a_pairing_reply_is_rate_limited(net, tmp_pat
 
     def busy(m, p, h, body):
         replies.append(p)
-        return net.reply(429, {"error": "rate limited", "retry_after": 60})
+        return net.reply(429, {"error": "rate limited"}, {"retry-after": "60"})
     net.hooks[("POST", "pair")] = busy
     waits = []
     monkeypatch.setattr(pa.time, "sleep", waits.append)
@@ -1304,7 +1304,7 @@ def test_a_wait_the_relay_server_asks_for_is_said(net, tmp_path, monkeypatch, ca
     login(monkeypatch, tmp_path)
     waits, busy = [], [1]
     monkeypatch.setattr(pa.time, "sleep", waits.append)
-    net.hooks[("GET", "peers")] = lambda *x: net.reply(429, {"retry_after": 5}) if busy and busy.pop() else None
+    net.hooks[("GET", "peers")] = lambda *x: net.reply(429, {}, {"retry-after": "5"}) if busy and busy.pop() else None
     capsys.readouterr()
     assert run(tmp_path, "send", "-d", PH, "hi") == 1  # the list came on the 2nd try; PH is no device
     assert waits == [5]
@@ -2405,8 +2405,8 @@ def _offline(*a):
 @pytest.mark.parametrize("reply, code, reason", [
     (_offline, pa.EXIT_TEMP, "The relay server could not be reached. Check your internet connection and try again."),
     ((503, {"error": "unavailable"}), pa.EXIT_TEMP, "The relay server is not working right now. Try again later."),
-    ((429, {"error": "rate limited", "retry_after": 120}), pa.EXIT_TEMP, "Too many tries. Try again in 2 minutes."),
-    ((429, {"error": "rate limited", "retry_after": 30}), pa.EXIT_TEMP, "Too many tries. Try again in 30 seconds."),
+    ((429, {"error": "rate limited"}, {"retry-after": "120"}), pa.EXIT_TEMP, "The relay server asked to wait. Try again after HH:MM."),
+    ((429, {"error": "rate limited"}, {"retry-after": "30"}), pa.EXIT_TEMP, "The relay server asked to wait. Try again after HH:MM."),
     ((426, {"error": "update required"}), pa.EXIT_ERR,
      "This version of PushArmor is too old. Update PushArmor to continue. Update: `pipx upgrade pusharmor` (or download it from https://pusharmor.com/download)"),
     ((401, {"error": "clock skew"}), pa.EXIT_ERR,
@@ -2424,7 +2424,9 @@ def test_error_is_one_line_reason(reply, code, reason, net, tmp_path, monkeypatc
     net.hooks[("GET", "peers")] = reply if callable(reply) else lambda *a: net.reply(*reply)
     capsys.readouterr()
     assert run(tmp_path, "devices") == code
-    assert capsys.readouterr().err.splitlines() == ["error: Unable to refresh the device list. " + reason]
+    got = capsys.readouterr().err.splitlines()
+    assert [re.sub(r"after [0-9]{2}:[0-9]{2}\.", "after HH:MM.", x) for x in got] == [
+        "error: Unable to refresh the device list. " + reason]
 
 
 def test_unknown_device_error_is_one_line(net, tmp_path, monkeypatch, capsys):
@@ -3954,3 +3956,90 @@ def test_user_text_puts_commands_inside_a_sentence_in_backticks():
     assert ended_commands("Run `pusharmor login` again.\nRun: pusharmor login") == []
     assert bare_commands("Run pusharmor listen --files DIR, then") == ["pusharmor listen --files DIR"]
     assert bare_commands("Run: `chmod %o %s` to fix it.\nRun: pusharmor pair %s") == []
+
+
+# ---- the Retry-After header is the one wait hint ----
+
+
+def test_a_json_only_retry_after_is_not_a_wait(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    waits = []
+    monkeypatch.setattr(pa.time, "sleep", waits.append)
+    n = []
+    net.hooks[("GET", "peers")] = lambda *x: n.append(1) or net.reply(429, {"retry_after": 900})
+    cx = pa.Ctx(str(tmp_path))
+    cx.setup()
+    for _ in range(2):  # no hold from the JSON field: the second call goes out
+        with pytest.raises(pa.TempFail):
+            cx.api.call("GET", "/v1/peers")
+    assert waits == [1, 3, 1, 3] and len(n) == 6
+
+
+def test_the_header_hint_is_kept_and_a_later_run_does_not_call_that_path(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    n = []
+    net.hooks[("GET", "peers")] = lambda *x: n.append(1) or net.reply(503, {}, {"retry-after": "900"})
+    assert run(tmp_path, "devices") == pa.EXIT_TEMP
+    assert len(n) == 1  # a hint over 60 s ends the call: no retry inside it
+    capsys.readouterr()
+    assert run(tmp_path, "devices") == pa.EXIT_TEMP  # a later run
+    assert len(n) == 1
+    assert "The relay server asked to wait. Try again after " in capsys.readouterr().err
+
+
+def test_refresh_soon_backs_off_after_a_failure(net, tmp_path, monkeypatch):
+    login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    n = []
+    net.hooks[("GET", "peers")] = lambda *x: n.append(1) or net.reply(503, {})
+    monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
+    cx = pa.Ctx(str(tmp_path))
+    cx.setup()
+    cx.refresh_soon()
+    k = len(n)
+    cx.refresh_soon()  # at once after a failure: no second fetch
+    assert len(n) == k
+    cx.last_fetch -= pa.FETCH_GAP_S
+    cx.refresh_soon()
+    assert len(n) > k and cx.fetch_gap == 2 * pa.FETCH_GAP_S
+
+
+def test_a_week_long_hint_is_honored_and_a_longer_one_is_clamped(net, tmp_path, monkeypatch):
+    login(monkeypatch, tmp_path)
+    waits = []
+    monkeypatch.setattr(pa.time, "sleep", waits.append)
+    net.hooks[("GET", "peers")] = lambda *x: net.reply(429, {}, {"retry-after": "9999999"})
+    cx = pa.Ctx(str(tmp_path))
+    cx.setup()
+    with pytest.raises(pa.TempFail):
+        cx.api.call("GET", "/v1/peers")
+    assert waits == []  # no early retry
+    left = cx.api.hold_left("/v1/peers")
+    assert 604700 < left <= 604800
+
+
+def test_pair_tells_the_wait_the_relay_server_asked_for(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    login(monkeypatch, a)
+    idb = login(monkeypatch, b)
+    monkeypatch.setattr(pa, "PAIR_WAIT_S", 0.3)
+    monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    net.hooks[("POST", "pair")] = lambda *x: net.reply(503, {}, {"retry-after": "900"})
+    capsys.readouterr()
+    assert run(a, "pair", pa.device_id(idb)) == 1
+    err = capsys.readouterr().err
+    assert "The relay server asked to wait. Try again after " in err and "did not answer in time" not in err, err
+    assert "Waiting for the other device" not in err, err
+    capsys.readouterr()
+    assert run(a, "pair", pa.device_id(idb)) == 1  # held: no new call
+    assert "The relay server asked to wait. Try again after " in capsys.readouterr().err
+
+
+def test_a_wipe_keeps_the_held_paths(tmp_path):
+    st = pa.Store(str(tmp_path))
+    st.save_keys({"id": "x" * 40, "sign": bytes(32), "enc": bytes(32), "push": bytes(32), "auth": bytes(16)})
+    h = tmp_path / "holds.json"
+    h.write_text("{}")
+    st.wipe()
+    assert h.exists()

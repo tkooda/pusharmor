@@ -1195,6 +1195,8 @@ class Fail(Exception):
 
 
 class TempFail(Fail):
+    wait = False  # True: the server asked to wait (Retry-After), the message says until when
+
     def __init__(self, msg, status):
         super().__init__(msg, EXIT_TEMP)
         self.status = status
@@ -1837,6 +1839,27 @@ def _why(e):
 
 
 RETRY_WAITS = (1, 3)  # seconds slept before the 2nd and 3rd try of a 5xx or network failure
+HOLD_MAX_S = 604800  # the longest wait hint that is kept (7 days)
+HOLD_WAIT_MAX_S = 60  # a hint up to this long is waited out inside one call; a longer one ends the call, never retried early
+
+
+def wait_fail(who, until, status):
+    e = TempFail(hold_text(who, until), status)
+    e.wait = True
+    return e
+
+
+def hold_text(who, until):
+    """The wait a server asked for, as a local time: the day too when it is not today."""
+    t = time.localtime(until)
+    fmt = "%H:%M" if time.strftime("%Y-%m-%d", t) == time.strftime("%Y-%m-%d") else "%Y-%m-%d %H:%M"
+    return "The %s asked to wait. Try again after %s." % (who, time.strftime(fmt, t))
+
+
+def retry_hint(hdrs, j):
+    """Seconds the relay server or file host asks to wait: the Retry-After header (whole seconds), or 0 when it gave none."""
+    h = hdrs.get("retry-after", "").strip()
+    return min(int(h), HOLD_MAX_S) if re.fullmatch(r"[0-9]{1,9}", h) else 0
 
 
 class Api:
@@ -1847,12 +1870,46 @@ class Api:
         self.push_missing = False
         self.sleep = lambda s: time.sleep(s)  # injectable; tests replace it
         self.quick = False  # devices: no wait for a 429, and one retry after 1 s for a network or server error
+        self.holds, self.holds_path = {}, None  # path -> time before which it is not called again; saved in holds_path
+
+    def _holds(self):
+        h = dict(self.holds)
+        if self.holds_path:
+            try:
+                with open(self.holds_path, encoding="utf-8") as f:
+                    v = json.load(f)
+            except (OSError, ValueError, RecursionError):
+                v = {}
+            for k, u in (v.items() if isinstance(v, dict) else ()):
+                if type(k) is str and type(u) is int:
+                    h[k] = max(h.get(k, 0), u)
+        return h
+
+    def hold_left(self, key):
+        """Seconds still to wait before key may be called again, or 0."""
+        return max(0, self._holds().get(key, 0) - int(time.time()))
+
+    def hold_set(self, key, secs):
+        until = int(time.time()) + secs
+        self.holds[key] = until
+        if self.holds_path:
+            h = {k: u for k, u in self._holds().items() if u > time.time()}
+            h[key] = max(h.get(key, 0), until)
+            with contextlib.suppress(OSError):
+                write_file(self.holds_path, json.dumps(h))
+
+    def hold_check(self, key):
+        left = self.hold_left(key)
+        if left:
+            raise wait_fail("relay server", time.time() + left, 429)
 
     def call(self, method, path, body=None, with_id=True, signed=True, tries=3):
         """Pass tries=1 for a call that is not safe to repeat. Signed JSON call -> reply object. 426 and network/5xx/429 (after tries) raise Fail;
         other non-2xx raise ApiError. One retry after a clock skew 401, PA-Time resynced from PA-Epoch."""
         raw = json.dumps(body, separators=(",", ":")).encode() if body is not None else b""
         skewed, attempt = False, 0
+        key = path.split("?")[0]
+        self.hold_check(key)
         while True:
             h = {"PA-Client": "cli/" + VERSION}
             if raw:
@@ -1881,24 +1938,25 @@ class Api:
                 skewed = True
                 self.skew_ms = int(epoch) * 1000 - int(time.time() * 1000)
                 continue
+            hint = retry_hint(hdrs, j)
+            if hint:
+                self.hold_set(key, hint)
             if status == 0 or status == 429 or status >= 500:
                 attempt += 1
-                if self.quick and status != 429 and attempt < min(tries, 2):
+                if self.quick and status != 429 and attempt < min(tries, 2) and not hint:
                     self.sleep(RETRY_WAITS[0])
                     continue
-                if not self.quick and attempt < tries:
-                    ra = j.get("retry_after")
-                    if type(ra) is int and ra > 0:
-                        ra = min(ra, 60)
-                        log("info", "The relay server is busy. Trying again in %s." % wait_text(ra))
-                    self.sleep(ra if type(ra) is int and ra > 0 else RETRY_WAITS[attempt - 1])
+                if not self.quick and attempt < tries and hint <= HOLD_WAIT_MAX_S:
+                    if hint:
+                        log("info", "The relay server is busy. Trying again in %s." % wait_text(hint))
+                    self.sleep(hint or RETRY_WAITS[attempt - 1])
                     continue
                 if status == 0:
                     raise TempFail(UNREACHABLE, 0)
+                if hint:
+                    raise wait_fail("relay server", time.time() + hint, status)
                 if status == 429:
-                    ra = j.get("retry_after")
-                    ra = min(max(ra, 1), 3600) if type(ra) is int else 60
-                    raise TempFail("Too many tries. Try again in %s." % wait_text(ra), 429)
+                    raise TempFail("Too many tries. Try again in %s." % wait_text(60), 429)
                 raise TempFail(SERVER_DOWN, status)
             if j.get("push_missing") is True:
                 self.push_missing = True
@@ -2135,6 +2193,7 @@ class Ctx:
         self.store = Store(root)
         self.settings, self.keys, self.api = {}, None, None
         self.mode, self.target, self.emit, self.last_fetch, self.skipped = "", None, None, 0, False
+        self.fetch_gap, self.fetch_failing = FETCH_GAP_S, False  # refresh_soon: the wait doubles after each failure, to 1 hour
         self.also = set()  # pair: the other devices already shown as also wanting to pair
         self.told = set()  # the devices whose pairing request was shown in this run
         self.list_only = False  # devices: no pairing calls; pair continues them
@@ -2148,6 +2207,7 @@ class Ctx:
         if need_keys:
             self.keys = self.store.load_keys()
         self.api = Api(self.settings.get("server", DEFAULT_SERVER), self.keys)
+        self.api.holds_path = os.path.join(self.store.root, "holds.json")
 
     def need(self):
         """A logged-in device."""
@@ -2166,10 +2226,14 @@ class Ctx:
         reconcile_allow(self)
 
     def refresh_soon(self):
-        if time.time() - self.last_fetch >= FETCH_GAP_S:
+        if time.time() - self.last_fetch >= self.fetch_gap:
             try:
                 self.refresh()
+                self.fetch_gap, self.fetch_failing = FETCH_GAP_S, False
             except (ApiError, TempFail) as e:
+                self.last_fetch = time.time()
+                self.fetch_gap = min(self.fetch_gap * 2, 3600) if self.fetch_failing else FETCH_GAP_S
+                self.fetch_failing = True
                 log("warning", "Could not refresh the device list: %s" % _why(e))
 
 
@@ -2610,7 +2674,7 @@ def post_pair(cx, x, kind, c):
     try:
         j = cx.api.call("POST", "/v1/pair/" + x, {"k": kind, "c": c})
     except TempFail as e:
-        return "network" if e.status == 0 else str(e.status)
+        return "wait " + str(e) if e.wait else "network" if e.status == 0 else str(e.status)
     except ApiError as e:
         if e.status == 401:
             raise
@@ -2631,6 +2695,8 @@ def pair_reason(r):
     """A post_pair or post_approve result word -> reason; the word itself is never shown."""
     if r == "network":
         return UNREACHABLE
+    if r.startswith("wait "):
+        return r[5:]
     m = re.fullmatch(r"([0-9]{3}) ?(.*)", r)
     if m:
         return SERVER_DOWN if int(m.group(1)) >= 500 else ApiError(int(m.group(1)), m.group(2), {}).reason()
@@ -2845,6 +2911,7 @@ def upload_file(cx, f, length, file_sha256, name):
     """POST /v1/file with the blob in f, signed again for each try, one PA-Send-ID for all tries. -> 201 reply."""
     api, send_id = cx.api, b64e(os.urandom(16))
     skewed, attempt = False, 0
+    api.hold_check("/v1/file")
     while True:
         t = str(int(time.time() * 1000) + api.skew_ms)
         f.seek(0)
@@ -2856,6 +2923,9 @@ def upload_file(cx, f, length, file_sha256, name):
                 raise TempFail(CERT_BAD, 0)
             status, hdrs, data = 0, {}, b""
         j = _json_of(data)
+        hint = retry_hint(hdrs, j)
+        if hint:
+            api.hold_set("/v1/file", hint)
         if status == 426:
             raise Fail(TOO_OLD)
         epoch = hdrs.get("pa-epoch", "")
@@ -2870,10 +2940,11 @@ def upload_file(cx, f, length, file_sha256, name):
             raise Fail('"%s" is too large to send.' % short_name(name))
         if status == 0 or status == 429 or status >= 500:
             attempt += 1
-            if attempt < FILE_TRIES:
-                ra = j.get("retry_after")
-                api.sleep(min(ra if type(ra) is int and ra > 0 else RETRY_WAITS[attempt - 1], 60))
+            if attempt < FILE_TRIES and hint <= HOLD_WAIT_MAX_S:
+                api.sleep(hint or RETRY_WAITS[attempt - 1])
                 continue
+            if hint:
+                raise wait_fail("relay server", time.time() + hint, status)
             raise TempFail(UNREACHABLE if status == 0 else "Too many tries. Try again later." if status == 429
                            else SERVER_DOWN, status)
         if 200 <= status < 300:
@@ -2944,7 +3015,11 @@ def fetch_blob(cx, v, name, out, tries):
     out holds size + 28 bytes; raises FileFail for a final error, ValueError for too many bytes (damaged)."""
     want, have = v["size"] + BLOB_OVERHEAD, out.seek(0, 2)
     skewed = False
+    key = "GET " + v["url"].split("?")[0]
     while True:
+        left = cx.api.hold_left(key)
+        if left:
+            raise FileFail('Unable to download "%s". %s' % (short_name(name), hold_text("file server", time.time() + left)))
         h = download_headers(cx.keys, v["url"], str(int(time.time() * 1000) + cx.api.skew_ms))
         if have:
             h["Range"] = "bytes=%d-" % have
@@ -2982,6 +3057,9 @@ def fetch_blob(cx, v, name, out, tries):
                 else:
                     with contextlib.suppress(OSError, http.client.HTTPException):
                         j = _json_of(r.read(4096))
+        hint = retry_hint(hdrs, j)
+        if hint:
+            cx.api.hold_set(key, hint)
         epoch = hdrs.get("pa-epoch", "")
         if status == 401 and j.get("error") == "clock skew" and not skewed and re.fullmatch(r"[0-9]{1,12}", epoch):
             skewed = True  # one retry with PA-Time resynced, not counted as a try
@@ -3000,10 +3078,11 @@ def fetch_blob(cx, v, name, out, tries):
         if not (status == 0 or status == 429 or status >= 500):
             raise FileFail('Unable to download "%s". The file server refused the request (HTTP %d).' % (short_name(name), status))
         tries[0] += 1
+        if hint > HOLD_WAIT_MAX_S or (hint and tries[0] >= DOWNLOAD_TRIES):
+            raise FileFail('Unable to download "%s". %s' % (short_name(name), hold_text("file server", time.time() + hint)))
         if tries[0] >= DOWNLOAD_TRIES:
             raise FileFail('Unable to download "%s". %s' % (short_name(name), UNREACHABLE if status == 0 else SERVER_DOWN))
-        ra = j.get("retry_after")
-        cx.api.sleep(min(ra if type(ra) is int and ra > 0 else 2 ** tries[0], 60))
+        cx.api.sleep(hint or min(2 ** tries[0], 60))
 
 
 def _sha256_of(f):

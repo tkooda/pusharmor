@@ -126,6 +126,8 @@ def test_auto_download_cli(c, monkeypatch, tmp_path):
 
         class api:
             skew_ms = 0
+            hold_left = staticmethod(lambda key: 0)
+            hold_set = staticmethod(lambda key, secs: None)
 
     v = {"url": "https://b2file.pusharmor.com/v1/x", "expires": int(pa.time.time()) + 600, "key": bytes(32),
          "name": "a.bin", "size": c["size"], "sha256": "A" * 43}
