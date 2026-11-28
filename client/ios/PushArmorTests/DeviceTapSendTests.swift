@@ -29,4 +29,10 @@ final class DeviceTapSendTests: XCTestCase {
         XCTAssertEqual(UIPasteboard.general.string, Ids.deviceId(raw))
         XCTAssertEqual(model.toast, "Device ID copied")
     }
+
+    /// History is unchanged: no tap there copies a device ID.
+    func testHistoryHasNoDeviceIdCopy() throws {
+        XCTAssertFalse(try source("App/Views/HistoryView.swift").contains("copyDeviceId"))
+        XCTAssertFalse(try source("PushArmorCore/Sources/PushArmorCore/HistoryRecipients.swift").contains("let id"))
+    }
 }

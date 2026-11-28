@@ -14,15 +14,10 @@ final class HistoryRecipientsTests: XCTestCase {
     func testEachDeviceSentOrFailedByName() {
         let got = HistoryRecipients.lines(["a": "sent", "b": "logged out", "c": "sent"]) { self.names[$0]! }
         XCTAssertEqual(got, [
-            HistoryRecipients.Line(name: "iPad (123-456-789)", status: "Sent", id: "c"),
-            HistoryRecipients.Line(name: "Laptop", status: "Failed", id: "b"),
-            HistoryRecipients.Line(name: "Pixel 8", status: "Sent", id: "a"),
+            HistoryRecipients.Line(name: "iPad (123-456-789)", status: "Sent"),
+            HistoryRecipients.Line(name: "Laptop", status: "Failed"),
+            HistoryRecipients.Line(name: "Pixel 8", status: "Sent"),
         ])
-    }
-
-    func testEachLineCarriesItsDeviceId() {
-        let got = HistoryRecipients.lines(["a": "sent", "b": "sent"]) { self.names[$0]! }
-        XCTAssertEqual(got.map(\.id), ["b", "a"])
     }
 
     func testTitle() {
