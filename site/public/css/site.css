@@ -431,7 +431,7 @@ button:disabled { opacity: 0.5; cursor: default; }
     --info-bg: #17263a;
   }
 }
-@media (min-width: 52rem) {
+@media (min-width: 52rem) and (orientation: landscape) {
   .da { grid-template-columns: minmax(0, 1fr) 26rem; grid-template-rows: auto 1fr; }
   .da-card { grid-column: 2; grid-row: 1 / span 2; margin-top: 0.75rem; }
 }
