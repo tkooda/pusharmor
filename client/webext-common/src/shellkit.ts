@@ -175,6 +175,8 @@ export function lazyBoot(make: () => Platform, vapid: Uint8Array, files?: FileSh
               offset = o;
               await db.setMeta("offset_s", o);
             },
+            getHints: async () => (await db.meta<Record<string, number>>("wait_hints")) ?? {},
+            setHints: (h) => db.setMeta("wait_hints", h),
           });
           const engine = new Engine({ platform, db, api, vapidPub: vapid });
           if (files) {

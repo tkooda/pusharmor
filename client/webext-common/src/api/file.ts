@@ -2,6 +2,7 @@
 // automatic retries, each signed again) and the file GET (PA-DL1, each request
 // signed again; Range resume into the file store, sha256 of the blob checked
 // right after the last byte).
+import { relayWaitText } from "../model/filerules.ts";
 import { b64urlEncode } from "../crypto/b64url.ts";
 import { randomBytes } from "../crypto/bytes.ts";
 import { BLOB_OVERHEAD, MAX_FILE } from "../crypto/filecrypt.ts";
@@ -50,6 +51,9 @@ export interface FileDeps {
   /** Server clock minus local clock, in whole seconds. */
   getOffset(): Promise<number>;
   setOffset(s: number): Promise<void>;
+  /** Stored wait hints: URL without query -> time (ms) before which it is not called again. Kept across restarts. */
+  getHints?(): Promise<Record<string, number>>;
+  setHints?(h: Record<string, number>): Promise<void>;
 }
 
 /** A new PA-Send-ID: 22-char b64url of 16 random bytes, one per send, the same on each retry. */
@@ -114,6 +118,10 @@ async function jsonOf(res: Response): Promise<Record<string, unknown>> {
 }
 
 async function request(d: FileDeps, url: string, init: RequestInit, keepBody: boolean, signal: AbortSignal): Promise<Reply> {
+  const key = url.split(/[?#]/)[0]!;
+  // a wait the file host asked for on this URL: no call until it has passed
+  const until = (await d.getHints?.())?.[key] ?? 0;
+  if (until > d.now()) return { status: 429, json: { retry_after: Math.ceil((until - d.now()) / 1000) }, body: null, headers: null, url: "" };
   let res: Response;
   try {
     res = await d.fetch(url, { ...init, credentials: "omit", cache: "no-store", signal });
@@ -122,12 +130,25 @@ async function request(d: FileDeps, url: string, init: RequestInit, keepBody: bo
   }
   const epoch = res.headers.get("PA-Epoch");
   if (epoch && /^[0-9]{1,13}$/.test(epoch)) await d.setOffset(Number(epoch) - Math.floor(d.now() / 1000));
+  // the Retry-After header (whole seconds, at most 7 days) is the only wait hint, on any status; a JSON retry_after is dropped
+  const h = res.headers.get("Retry-After");
+  const ra = h && /^[0-9]+$/.test(h) ? Math.min(Number(h), 604800) : 0;
+  if (ra > 0 && d.getHints && d.setHints) {
+    const t = d.now();
+    const hints: Record<string, number> = {};
+    for (const [k, v] of Object.entries(await d.getHints())) if (v > t) hints[k] = v;
+    hints[key] = Math.max(hints[key] ?? 0, t + ra * 1000);
+    await d.setHints(hints);
+  }
   if (keepBody && (res.status === 200 || res.status === 206)) return { status: res.status, json: {}, body: res.body, headers: res.headers, url: res.url };
-  return { status: res.status, json: await jsonOf(res), body: null, headers: res.headers, url: res.url };
+  const json = await jsonOf(res);
+  delete json.retry_after;
+  if (ra > 0) json.retry_after = ra;
+  return { status: res.status, json, body: null, headers: res.headers, url: res.url };
 }
 
 function waitMs(seconds: number | null, fallback: number): number {
-  return Math.min(seconds !== null ? seconds * 1000 : fallback, MAX_WAIT_MS);
+  return seconds !== null ? seconds * 1000 : fallback;
 }
 
 /**
@@ -173,6 +194,7 @@ export async function uploadFile(
     const o = fileStatus("upload", r.status, r.json);
     const err = typeof r.json.error === "string" ? r.json.error : "";
     if (o.kind === "final") throw new FileError(o.code, o.text, r.status, err);
+    if (o.wait !== null && o.wait * 1000 > MAX_WAIT_MS) throw new FileError("failed", relayWaitText(o.wait, d.now()), r.status, err); // the wait is stored; no early try
     if (++tries >= UPLOAD_TRIES) throw new FileError("failed", null, r.status, err);
     await d.sleep(waitMs(o.wait, UPLOAD_WAITS_MS[tries - 1]!));
   }
@@ -299,6 +321,7 @@ async function fetchBlob(d: DownloadDeps, signer: DownloadSigner, store: FileSto
     const nowSec = Math.floor(d.now() / 1000) + (await d.getOffset());
     const o = fileStatus("download", status, json, nowSec, f.expires);
     if (o.kind === "final") throw new FileError(o.code, o.text, status, typeof json.error === "string" ? json.error : "");
+    if (o.wait !== null && o.wait * 1000 > MAX_WAIT_MS) throw new FileError("failed", relayWaitText(o.wait, d.now()), status, typeof json.error === "string" ? json.error : ""); // the wait is stored; no early try
     if (++tries.n >= DOWNLOAD_TRIES) throw new FileError("failed", "Download failed", status);
     await d.sleep(waitMs(o.wait, 1000 * 2 ** tries.n));
   }

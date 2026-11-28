@@ -226,6 +226,8 @@ export function openWorker(client: string, progress: WorkerDeps["progress"], sav
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
             getOffset: async () => (await db.meta<number>("offset_s")) ?? 0,
             setOffset: (o) => db.setMeta("offset_s", o),
+            getHints: async () => (await db.meta<Record<string, number>>("wait_hints")) ?? {},
+            setHints: (h) => db.setMeta("wait_hints", h),
           },
         });
       })();

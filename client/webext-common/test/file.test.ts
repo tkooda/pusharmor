@@ -267,11 +267,11 @@ test("upload: 2 automatic retries, signed again, one PA-Send-ID", async () => {
   }
   assert.deepEqual(dd.slept, [1000, 3000]);
   // a third failure is final
-  const dd2 = deps([jsonRes(500, {}), jsonRes(429, { error: "rate limited", retry_after: 5 }), jsonRes(500, {})], []);
+  const dd2 = deps([jsonRes(500, {}), jsonRes(429, { error: "rate limited" }, { "Retry-After": "5" }), jsonRes(500, {})], []);
   await assert.rejects(uploadFile(dd2, await signer(), blob, sha, "I-xwGS2DtHwwWlinkK6-dQ"), (e: FileError) => e.code === "failed" && e.status === 500);
   assert.deepEqual(dd2.slept, [1000, 5000]);
   // quota and pause are final at once
-  const dd3 = deps([jsonRes(429, { error: "file quota", retry_after: 7200 })], []);
+  const dd3 = deps([jsonRes(429, { error: "file quota" }, { "Retry-After": "7200" })], []);
   await assert.rejects(uploadFile(dd3, await signer(), blob, sha, "I-xwGS2DtHwwWlinkK6-dQ"), (e: FileError) => e.code === "quota" && e.text === "You reached your file limit. Try again in 2 hours");
   // clock skew: signed again with the new offset, not counted
   const calls4: { url: string; init: RequestInit }[] = [];

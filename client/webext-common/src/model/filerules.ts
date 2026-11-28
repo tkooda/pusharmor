@@ -78,3 +78,11 @@ export function fileStatus(op: "upload" | "download", status: number, json: Reco
   if (status === 404) return nowSec < expires ? final("deleted", "Deleted") : final("expired", "Expired");
   return final("failed", "Download failed");
 }
+
+/** The relay server asked to wait: the time it ends, local ("14:05", or "Mon 14:05" on another day). */
+export function relayWaitText(seconds: number, nowMs: number): string {
+  const end = new Date(nowMs + seconds * 1000);
+  const same = end.toDateString() === new Date(nowMs).toDateString();
+  const time = end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return "The relay server asked to wait. Try again after " + (same ? "" : end.toLocaleDateString([], { weekday: "short" }) + " ") + time + ".";
+}

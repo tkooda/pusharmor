@@ -1,6 +1,7 @@
 // Error texts for failed calls and actions (the words are in texts.ts, same as Android
 // and iOS): line 1 says what could not be done, line 2 says why and what to do next.
 import { ApiError } from "../api/client.ts";
+import { relayWaitText } from "../model/filerules.ts";
 import { formatWait } from "../model/signin.ts";
 import { UserError } from "./engine.ts";
 import { type ActionId, R, actionLine } from "./texts.ts";
@@ -33,6 +34,7 @@ export function reasonOf(err: unknown, provider?: string): string {
     const w = err.error;
     if (s === 0) return err.kind === "offline" ? R.offline : err.kind === "timeout" ? R.timeout : R.unreachable;
     if (s === 426) return R.tooOld;
+    if (err.retryAfter !== null && err.retryAfter > 3600) return relayWaitText(err.retryAfter, Date.now());
     if (s === 429) return R.rateLimited(formatWait((err.retryAfter ?? 60) * 1000));
     if (s === 413) return R.tooLong;
     if (s === 401 && w.startsWith("clock skew")) return R.clockOff;

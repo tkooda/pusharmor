@@ -13,6 +13,8 @@ const IDLE_PING_MS = 10 * 60_000;
 export const PING_DEAD_MS = 10_000;
 const FALLBACK_AFTER_MS = 30 * 60_000;
 const PROBE_EVERY_MS = 60 * 60_000;
+/** Reconnects stop this long after the first failure; wake() starts them again. */
+const GIVE_UP_AFTER_MS = 24 * 60 * 60_000;
 const CLOSE_NO_RECONNECT = 4774;
 
 export interface SocketLike {
@@ -67,6 +69,7 @@ export class Autopush {
   mode: "direct" | "fallback" = "direct";
   private stopped = false;
   private probing = false;
+  private gaveUp = false;
 
   constructor(d: AutopushDeps) {
     this.d = d;
@@ -111,6 +114,15 @@ export class Autopush {
     if (this.stopped) return;
     this.attempt = 0;
     this.ws?.close();
+    this.connect(this.mode === "fallback");
+  }
+
+  /** A use of the add-on (message, alarm, push) after the reconnects stopped: try again. */
+  wake(): void {
+    if (!this.gaveUp || this.stopped) return;
+    this.gaveUp = false;
+    this.firstFail = null;
+    this.attempt = 0;
     this.connect(this.mode === "fallback");
   }
 
@@ -175,6 +187,10 @@ export class Autopush {
       return;
     }
     if (this.stopped) return;
+    if (t - this.firstFail >= GIVE_UP_AFTER_MS) {
+      this.gaveUp = true;
+      return;
+    }
     const wait = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.attempt);
     this.attempt++;
     this.retryTimer = this.d.setTimer(() => this.connect(false), wait);

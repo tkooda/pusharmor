@@ -106,7 +106,10 @@ async function init(): Promise<void> {
 
 let ready = init();
 // a failed start is tried again by the next use (message, alarm or push)
-const whenReady = () => (ready = ready.catch(() => init()));
+const whenReady = () => {
+  autopush?.wake();
+  return (ready = ready.catch(() => init()));
+};
 
 // timer drift above 60 s (laptop sleep) or "online": reconnect at once
 let lastTick = Date.now();

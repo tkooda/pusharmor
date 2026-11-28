@@ -44,6 +44,9 @@ interface ApiDeps {
   /** Server clock minus local clock, in whole seconds. */
   getOffset(): Promise<number>;
   setOffset(s: number): Promise<void>;
+  /** Stored wait hints: path -> time (ms) before which that path is not called again. Kept across restarts. */
+  getHints?(): Promise<Record<string, number>>;
+  setHints?(h: Record<string, number>): Promise<void>;
 }
 
 export interface CallOpts {
@@ -84,7 +87,25 @@ export class Api {
     return this.d.sleep(ms);
   }
 
+  /** Milliseconds left of the stored wait hint for this path, 0 when there is none. */
+  async hintLeftMs(path: string): Promise<number> {
+    const until = (await this.d.getHints?.())?.[path] ?? 0;
+    return Math.max(0, until - this.d.now());
+  }
+
+  private async storeHint(path: string, seconds: number): Promise<void> {
+    if (!this.d.getHints || !this.d.setHints || seconds <= 0) return;
+    const t = this.d.now();
+    const h: Record<string, number> = {};
+    for (const [k, v] of Object.entries(await this.d.getHints())) if (v > t) h[k] = v;
+    h[path] = Math.max(h[path] ?? 0, t + seconds * 1000);
+    await this.d.setHints(h);
+  }
+
   async call(method: string, path: string, opts: CallOpts = {}): Promise<ApiReply> {
+    // the relay server asked for a wait on this path: no call until it has passed
+    const left = this.d.getHints ? await this.hintLeftMs(path) : 0;
+    if (left > 0) throw new ApiError(429, "wait", {}, Math.ceil(left / 1000));
     let skews = 0;
     for (;;) {
       const bodyObj = opts.build ? await opts.build() : opts.body;
@@ -124,6 +145,7 @@ export class Api {
           await this.d.sleep(wait);
         } else if (e.status === 0 || (e.status >= 500 && e.status <= 599)) {
           if (down >= SERVER_RETRY_DELAYS_MS.length) throw e;
+          if (e.retryAfter !== null && e.retryAfter * 1000 > SERVER_RETRY_DELAYS_MS[down]!) throw e; // the hint is stored; no early repeat
           await opts.onRetry?.(down + 2);
           await this.d.sleep(SERVER_RETRY_DELAYS_MS[down++]!);
         } else throw e;
@@ -175,13 +197,16 @@ export class Api {
     } catch {
       json = {};
     }
-    if (res.status >= 200 && res.status < 300) return { status: res.status, json };
-    const err = typeof json.error === "string" ? json.error : "";
+    // the Retry-After header (whole seconds) is the only wait hint, on any status
     let ra: number | null = null;
     const h = res.headers.get("Retry-After");
-    if (h && /^[0-9]+$/.test(h)) ra = Number(h);
-    else if (typeof json.retry_after === "number") ra = json.retry_after;
-    throw new ApiError(res.status, err, json, ra === null ? null : clampRetry(ra));
+    if (h && /^[0-9]+$/.test(h)) {
+      ra = clampRetry(Number(h));
+      await this.storeHint(path, ra);
+    }
+    if (res.status >= 200 && res.status < 300) return { status: res.status, json };
+    const err = typeof json.error === "string" ? json.error : "";
+    throw new ApiError(res.status, err, json, ra);
   }
 }
 
@@ -191,9 +216,9 @@ function noReply(aborted: boolean): ApiError {
   return new ApiError(0, "network", {}, null, aborted ? "timeout" : offline ? "offline" : "network");
 }
 
-/** Retry-After seconds clamped to 0..1 hour, so a bad value cannot hold calls back for ever. */
+/** Retry-After seconds clamped to 0..7 days, so a bad value cannot hold calls back for ever. */
 function clampRetry(s: number): number {
-  return Math.min(Math.max(s, 0), 3600);
+  return Math.min(Math.max(s, 0), 604800);
 }
 
 /** HTTP 426: the relay server no longer accepts this version. */

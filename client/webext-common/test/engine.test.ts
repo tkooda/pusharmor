@@ -833,7 +833,7 @@ test("a failed reply with no Retry-After keeps Reply; with Retry-After it waits"
   assert.equal(e.state, "prompted");
   assert.ok(e.authorized && e.unsent);
   assert.ok((await b.e.pairRowView(a.id))!.actions.includes("reply"));
-  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 503, body: { error: "busy" }, headers: { "Retry-After": "60" }, times: 3 });
+  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 503, body: { error: "busy" }, headers: { "Retry-After": "60" }, times: 1 });
   await assert.rejects(b.e.pairReplyTap(a.id));
   assert.ok(!(await b.e.pairRowView(a.id))!.actions.includes("reply"));
   w.clock.t += 61_000;
@@ -865,7 +865,7 @@ test("Retry-After on an automatic reply: not_before stored, earlier triggers do 
   const e = (await getEntry(a.p.storageLocal, b.id))!;
   assert.equal(e.not_before, clock.t + 120_000);
   clock.t += 61_000;
-  await a.e.pairSendAgain(b.id); // before not_before: nothing, alarm re-armed
+  await assert.rejects(a.e.pairSendAgain(b.id)); // before not_before: nothing sent, the tap shows the wait, alarm re-armed
   assert.equal(w.queue.length, 0);
   assert.equal(a.p.alarms.get("pair:" + b.id), e.not_before);
   clock.t += 60_000;
@@ -1684,24 +1684,30 @@ test("fetched remove: tampered, unknown-signer, and wrong-target entries are ign
   assert.equal((await c.db.history()).length, hist, "no Invalid message event");
 });
 
-test("Retry-After is clamped to one hour, and a stored wait longer than an hour is read as one hour", async () => {
+test("Retry-After up to 7 days is honored in full, longer is clamped to 7 days, and a stored wait longer than 7 days is read as 7 days", async () => {
   const { w, a, clock } = await setup();
-  w.inject.push({ match: /GET \/v1\/peers/, status: 429, body: { error: "rate limited" }, headers: { "Retry-After": "2000000000" }, times: 1 });
+  const DAY = 86400_000;
+  w.inject.push({ match: /GET \/v1\/peers/, status: 429, body: { error: "rate limited" }, headers: { "Retry-After": String(3 * 86400) }, times: 1 });
   await a.e.fetchPeersNow().catch(() => undefined);
   const nb = (await a.p.storageLocal.get(["net_not_before"])).net_not_before as number;
-  assert.ok(nb - clock.t <= 3600_000);
+  assert.equal(nb - clock.t, 3 * DAY);
   const gets = () => w.calls.filter((x) => x.method === "GET" && x.path === "/v1/peers").length;
   const n0 = gets();
-  clock.t += 3601_000;
+  clock.t += 3 * DAY - 1000;
   await a.e.fetchPeersNow();
-  assert.equal(gets(), n0 + 1);
+  assert.equal(gets(), n0); // no early call
+  clock.t += 1000;
+  w.inject.push({ match: /GET \/v1\/peers/, status: 429, body: { error: "rate limited" }, headers: { "Retry-After": String(10 * 86400) }, times: 1 });
+  await a.e.fetchPeersNow().catch(() => undefined);
+  assert.equal(((await a.p.storageLocal.get(["net_not_before"])).net_not_before as number) - clock.t, 7 * DAY);
   // a deadline stored far ahead (by an older version) is capped when read
   await a.p.storageLocal.set({ net_not_before: clock.t + 1e12 });
+  const n1 = gets();
   await a.e.fetchPeersNow();
-  assert.equal(gets(), n0 + 1);
-  clock.t += 3601_000;
+  assert.equal(gets(), n1); // read as 7 days from now
+  clock.t += 7 * DAY + 1000;
   await a.e.fetchPeersNow();
-  assert.equal(gets(), n0 + 2);
+  assert.equal(gets(), n1 + 1);
 });
 
 test("canFetchNow is false with no keys or during a wait the relay server asked for", async () => {
@@ -1844,12 +1850,13 @@ test("push issue: an offline PATCH sets nothing and arms no retry", async () => 
   assert.equal(a.p.alarms.has("pushretry"), false);
 });
 
-test("push issue: a PATCH the relay server refuses is tried again at 30 s, 2 min, 10 min, then shows relay; success and wipe clear it", async () => {
+test("push issue: a PATCH the relay server refuses is tried again at 30 s, doubling up to 1 hour apart, and shows relay 1 hour after the first failure; success and wipe clear it", async () => {
   const { w, a, clock } = await setup();
-  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 4 });
+  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 7 });
   a.p.sub = null;
   await a.e.pushReconcile().catch(() => undefined);
-  for (const wait of [30_000, 120_000, 600_000]) {
+  for (const wait of [30_000, 60_000, 120_000, 240_000, 480_000, 960_000]) {
+    // the next try after these (1890 s in, +1920 s) would pass 1 hour: the issue shows instead
     assert.equal(a.p.alarms.get("pushretry"), clock.t + wait);
     assert.equal((await new Rpc(a.e).state()).pushIssue, null);
     clock.t += wait;
@@ -2173,4 +2180,20 @@ test("clashLabels: only names equal ignoring case get the ID", async () => {
   const q = clashLabels([{ id: id(1), label: "Pixel 8", paired: true }, { id: id(2), label: "pixel 8" }]);
   assert.equal(q.get(id(1)), "Pixel 8");
   assert.equal(q.get(id(2)), "pixel 8 (" + deviceId(new Uint8Array(30).fill(2)) + ")");
+});
+
+test("a pairing reply under a long relay server wait shows the wait on the first tap and on a later tap, and sends nothing early", async () => {
+  const { w, a, b } = await setup();
+  await refresh(a, b);
+  await a.e.pairStart(b.id);
+  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 500, body: { error: "internal" }, times: 3 });
+  await deliver(w, b);
+  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 503, body: { error: "busy" }, headers: { "Retry-After": "7200" }, times: 1 });
+  const text = (e: unknown) => failText("pair", e);
+  await assert.rejects(b.e.pairReplyTap(a.id), (e: unknown) => text(e).includes("The relay server asked to wait. Try again after"));
+  const posts = () => w.calls.filter((x) => x.method === "POST" && x.path === "/v1/pair/" + a.id).length;
+  const n0 = posts();
+  w.clock.t += 1000;
+  await assert.rejects(b.e.pairReplyTap(a.id), (e: unknown) => text(e).includes("The relay server asked to wait. Try again after"));
+  assert.equal(posts(), n0);
 });

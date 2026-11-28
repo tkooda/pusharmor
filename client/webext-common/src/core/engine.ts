@@ -178,7 +178,9 @@ const KEYS_BROKEN = "keys_broken";
 const WIPE_CHECK = "wipe_check";
 /** Waits before the retries of a push PATCH the relay server refused. */
 const PUSH_MISS_SHOWN = 3;
-const PUSH_RETRY_MS = [30_000, 120_000, 600_000];
+/** Background push PATCH retries: the wait starts at 30 s and doubles, up to 1 hour; they stop 1 hour after the first failure. */
+const PUSH_RETRY_FIRST_MS = 30_000;
+const PUSH_RETRY_MAX_MS = 3600_000;
 /** An unsent reply with no server wait is sent again by itself after these waits (the last one repeats). */
 const REPLY_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
 /** Automatic resends stop this long after the first failure; then only an open or a tap sends again. */
@@ -833,7 +835,7 @@ export class Engine {
     if (!self || !e || e.role !== "X" || !e.authorized || !peer) return null;
     if (e.not_before && now(this.p) < e.not_before) {
       this.p.alarmAt("pair:" + from, Math.max(e.not_before, now(this.p) + 30_000));
-      return null;
+      return { result: "429", err: this.heldError(e.not_before) }; // a tap shows why nothing was sent
     }
     let msg = e.msg;
     if (!msg) {
@@ -875,6 +877,11 @@ export class Engine {
     } catch (e) {
       return { ...(await this.callFailure(e)), err: e };
     }
+  }
+
+  /** The error a tapped pairing send shows while the relay server asked to wait (until ms). */
+  private heldError(until: number): ApiError {
+    return new ApiError(429, "wait", {}, Math.ceil((until - now(this.p)) / 1000));
   }
 
   /** A tapped pairing send that did not reach the device throws, so the click shows why. */
@@ -1033,7 +1040,7 @@ export class Engine {
     if (e.last_send && t - e.last_send < SEND_AGAIN_MS) return;
     if (e.not_before && t < e.not_before) {
       this.p.alarmAt("pair:" + x, Math.max(e.not_before, t + 30_000));
-      return;
+      throw this.heldError(e.not_before);
     }
     if (e.state === "committed") this.pairSent(await this.sendStored(x, "commit", self));
     else if (e.state === "shown" && !(await this.db.peer(x))?.approve_verified) this.pairSent(await this.sendStored(x, "open", self));
@@ -1047,7 +1054,7 @@ export class Engine {
     if (!self || !e || !noReply(e, t)) return;
     if (e.not_before && t < e.not_before) {
       this.p.alarmAt("pair:" + x, Math.max(e.not_before, t + 30_000));
-      return;
+      throw this.heldError(e.not_before);
     }
     await this.p.storageLocal.set({ [pairKeyOf(x)]: { ...e, wait_from: t } satisfies PairEntry });
     this.pairSent(e.role === "N" ? await this.sendStored(x, "commit", self) : await this.sendReply(x));
@@ -1372,11 +1379,11 @@ export class Engine {
     return this.fetching;
   }
 
-  /** The time before which no network fetch runs; a wait stored longer than the 1 hour cap is cut back to it. */
+  /** The time before which no network fetch runs; a wait stored longer than the 7 day cap is cut back to it. */
   private async netNotBefore(): Promise<number> {
     let nb = ((await this.p.storageLocal.get([NET_NOT_BEFORE]))[NET_NOT_BEFORE] as number | undefined) ?? 0;
-    if (nb > now(this.p) + 3600_000) {
-      nb = now(this.p) + 3600_000;
+    if (nb > now(this.p) + 604800_000) {
+      nb = now(this.p) + 604800_000;
       await this.p.storageLocal.set({ [NET_NOT_BEFORE]: nb });
     }
     return nb;
@@ -1545,13 +1552,20 @@ export class Engine {
     await this.pushWorked();
   }
 
+  /** Sets the "pushretry" alarm wait ms ahead, or later when the relay server asked for a longer wait on the PATCH. */
+  private async pushRetryAt(wait: number): Promise<void> {
+    const self = await this.self();
+    const hint = self ? await this.api.hintLeftMs("/peers/" + self.id) : 0;
+    this.p.alarmAt("pushretry", now(this.p) + Math.max(wait, hint));
+  }
+
   /** The "pushretry" alarm: PATCH again; a refusal here counts toward the issue. */
   async onPushRetryAlarm(): Promise<void> {
     await this.pushReconcile(false, true, false, true).catch(() => undefined);
   }
 
   /**
-   * A push PATCH the relay server refused: try again at +30 s, +2 min, +10 min, then show the issue.
+   * A push PATCH the relay server refused: try again at +30 s, doubling up to 1 hour apart, and show the issue 1 hour after the first failure.
    * Only refusals on the retry alarm count; any other caller only starts the schedule once.
    */
   private async pushRefusedByRelay(retry: boolean): Promise<void> {
@@ -1563,12 +1577,16 @@ export class Engine {
         start = true;
         return 0;
       });
-      if (start) this.p.alarmAt("pushretry", now(this.p) + PUSH_RETRY_MS[0]);
+      if (start) {
+        await this.db.setMeta("push_fail_at", now(this.p));
+        await this.pushRetryAt(PUSH_RETRY_FIRST_MS);
+      }
       return;
     }
     const n = (await this.db.updateMeta<number>("push_fail", (v) => Math.max(v ?? 0, 0) + 1)) ?? 1;
-    const wait = PUSH_RETRY_MS[n];
-    if (wait !== undefined) this.p.alarmAt("pushretry", now(this.p) + wait);
+    const first = (await this.db.meta<number>("push_fail_at")) ?? now(this.p);
+    const wait = Math.min(PUSH_RETRY_FIRST_MS * 2 ** n, PUSH_RETRY_MAX_MS);
+    if (now(this.p) + wait - first <= 3600_000) await this.pushRetryAt(wait);
     else await this.db.setMeta("push_issue", "relay");
   }
 
@@ -1599,6 +1617,7 @@ export class Engine {
     await this.db.del("meta", "push_issue");
     await this.db.del("meta", "push_miss");
     await this.db.del("meta", "push_fail");
+    await this.db.del("meta", "push_fail_at");
     this.p.clearAlarm("pushretry");
   }
 
@@ -2244,7 +2263,7 @@ export class Engine {
     await this.p.storageLocal.remove([REG_MARKER]);
     await this.files?.clearAll().catch(() => undefined); // every local file byte goes
     await this.db.clear(["keys", "peers", "replay"]);
-    for (const k of ["reg", LOGOUT_PENDING, "push_hash", "listed", "my_push_sha256", "my_relay_fault", "fetch_pending", "last_fetch", "push_issue", "push_miss", "push_fail", KEYS_BROKEN, WIPE_CHECK]) await this.db.del("meta", k);
+    for (const k of ["reg", LOGOUT_PENDING, "push_hash", "listed", "my_push_sha256", "my_relay_fault", "fetch_pending", "last_fetch", "push_issue", "push_miss", "push_fail", "push_fail_at", KEYS_BROKEN, WIPE_CHECK]) await this.db.del("meta", k);
     const all = await this.p.storageLocal.get(null);
     const drop = Object.keys(all).filter((k) => k.startsWith(PAIR_PREFIX) || k.startsWith(PAIR_MSG_PREFIX) || k.startsWith(PAIR_AGAIN_PREFIX) || k === PAIR_AUTO || k === PAIR_HELD || k === ALLOW_SET || k === NET_NOT_BEFORE);
     await this.p.storageLocal.remove(drop);
