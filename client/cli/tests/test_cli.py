@@ -221,6 +221,42 @@ def test_pair_without_an_id_needs_a_terminal(net, tmp_path, monkeypatch, capsys)
                                        "to compare the pairing code. Run it in a terminal window.\n")
 
 
+class NoStdin:
+    """A terminal stdin that fails the test when anything reads it."""
+
+    def isatty(self):
+        return True
+
+    def __getattr__(self, name):
+        raise AssertionError("stdin was used: " + name)
+
+
+def test_devices_is_safe_in_scripts(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    ida, idb = login(monkeypatch, a), login(monkeypatch, b)
+    monkeypatch.setattr(pa, "PAIR_WAIT_S", 0.3)
+    assert run(a, "pair", pa.device_id(idb)) == 1  # b gets a notice for a's request
+    monkeypatch.setattr(sys, "stdin", NoStdin())
+    monkeypatch.setattr(pa, "input", lambda prompt="": NoStdin().readline(), raising=False)
+    capsys.readouterr()
+    assert run(b, "devices") == 0
+    out, err = capsys.readouterr()
+    lines = out.splitlines()
+    assert lines[0].split() == ["ID", "ADDED", "PLATFORM", "STATUS", "NAME"]
+    assert [x.split()[0] for x in lines[1:]] == [pa.device_id(idb), pa.device_id(ida)]
+    assert "wants to pair. Run: `pusharmor pair" in err and "Run: `pusharmor pair` to continue" in err
+    assert all(x.startswith("info: ") for x in err.splitlines()), err
+    for fmt in ("--tsv", "--json"):
+        assert run(b, "devices", fmt) == 0
+        out, err = capsys.readouterr()
+        assert len(out.splitlines()) == 2 and pa.device_id(ida) not in err
+    with pa.Store(str(b)).state() as d:
+        d["reg"] = "logged_out"
+    assert run(b, "devices") == pa.EXIT_LOGIN
+    assert capsys.readouterr() == ("", "error: Unable to refresh the device list. This device is logged out. "
+                                       "Run: `pusharmor login`\n")
+
+
 def test_devices_makes_no_pairing_call_and_points_to_pair(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     ida, idb = login(monkeypatch, a), login(monkeypatch, b)
@@ -2340,7 +2376,7 @@ def _offline(*a):
      "This version of PushArmor is too old. Update PushArmor to continue. Update: pipx upgrade pusharmor (or download it from https://pusharmor.com/download)"),
     ((401, {"error": "clock skew"}), pa.EXIT_ERR,
      "This device's clock is off by more than 5 minutes. Fix the clock and try again."),
-    ((401, {"error": "logged out"}), pa.EXIT_LOGIN, "This device is logged out. Log in to resume."),
+    ((401, {"error": "logged out"}), pa.EXIT_LOGIN, "This device is logged out. Run: `pusharmor login`"),
     ((403, {"error": "banned"}), pa.EXIT_ERR, "This account is blocked."),
     ((502, {"error": "email send failed"}), pa.EXIT_TEMP, "The relay server is not working right now. Try again later."),
     ((400, {"error": "bad x"}), pa.EXIT_ERR,

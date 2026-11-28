@@ -108,6 +108,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 - `pusharmor pair` without an ID continues each pairing request in turn, then waits for
   new ones until Ctrl+C. `pusharmor devices` only lists: it makes no pairing calls, and
   says to run `pusharmor pair` when a device wants to pair.
+- `pusharmor devices` never asks a question and never reads stdin, so scripts can run it.
+  On a logged-out device, the error says to run `pusharmor login`.
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:
