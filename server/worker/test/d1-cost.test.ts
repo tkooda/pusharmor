@@ -155,18 +155,18 @@ for (const [n, q] of GRID) {
   if (q === 0) scenarios.push({ endpoint: "POST /pair/$X", n, k: 1, q, run: async () => { const { me, x } = await setup(); return measured(() => call("POST", "/v1/pair/" + x, { k: "commit", c: message(364) + "AA" }, { peer: me })); } });
 }
 scenarios.push({
-  endpoint: "POST /peers (409)", n: 10, k: 0, q: 0,
+  endpoint: "POST /peers (409)", n: 25, k: 0, q: 0,
   run: async () => {
-    const ps = await account(10);
+    const ps = await account(25);
     return measured(async () => (await register(ps[0].email, "android")).r);
   },
 });
 scenarios.push({
-  endpoint: "POST /peers (evict 1)", n: 10, k: 0, q: 0,
+  endpoint: "POST /peers (evict 1)", n: 25, k: 0, q: 0,
   run: async () => {
-    const ps = await account(10);
+    const ps = await account(25);
     await allApproved(ps);
-    return measured(async () => (await register(ps[0].email, "android", undefined, { evict: [ps[9].id] })).r);
+    return measured(async () => (await register(ps[0].email, "android", undefined, { evict: [ps[24].id] })).r);
   },
 });
 scenarios.push({

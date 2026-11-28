@@ -70,7 +70,7 @@ WHERE accounts.last_seen_month < excluded.last_seen_month`;
 export const W_REG = `INSERT INTO peers (id, account, sign_pub, enc_pub, platform, push_type, push,
   allow, deny, name, pending, created)
 SELECT ?1, ?2, ?3, ?4, ?8, ?5, ?6, '{}', '{}', '{}', '{}', ?7
-WHERE (SELECT count(*) FROM peers WHERE account = ?2) < 10
+WHERE (SELECT count(*) FROM peers WHERE account = ?2) < 25
   AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?2 AND status = 'banned')
 ON CONFLICT (account, id) DO NOTHING`;
 

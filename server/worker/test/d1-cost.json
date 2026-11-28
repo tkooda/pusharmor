@@ -46,8 +46,8 @@
   {"endpoint":"POST /approve/$X (stored)","n":10,"k":1,"q":9,"rows_read":25,"rows_written":1},
   {"endpoint":"POST /approve/$X (relay)","n":10,"k":1,"q":9,"rows_read":25,"rows_written":1},
   {"endpoint":"POST /deny/$X","n":10,"k":1,"q":9,"rows_read":23,"rows_written":1},
-  {"endpoint":"POST /peers (409)","n":10,"k":0,"q":0,"rows_read":23,"rows_written":0},
-  {"endpoint":"POST /peers (evict 1)","n":10,"k":0,"q":0,"rows_read":44,"rows_written":11},
+  {"endpoint":"POST /peers (409)","n":25,"k":0,"q":0,"rows_read":53,"rows_written":0},
+  {"endpoint":"POST /peers (evict 1)","n":25,"k":0,"q":0,"rows_read":104,"rows_written":26},
   {"endpoint":"POST login","n":5,"k":4,"q":0,"rows_read":6,"rows_written":1},
   {"endpoint":"POST confirm","n":1,"k":0,"q":0,"rows_read":2,"rows_written":1}
 ]

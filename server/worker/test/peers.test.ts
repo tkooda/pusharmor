@@ -140,21 +140,21 @@ describe("POST /peers", () => {
     expect(r.body).toEqual({ error: "banned" });
   });
 
-  it("peer limit: 11 parallel registrations -> exactly 10 rows; 409 carries ticket and peers; evict works", async () => {
+  it("peer limit: 26 parallel registrations -> exactly 25 rows; 409 carries ticket and peers; evict works", async () => {
     const email = randomEmail();
-    const results = await Promise.all(Array.from({ length: 11 }, () => register(email, "android", null)));
+    const results = await Promise.all(Array.from({ length: 26 }, () => register(email, "android", null)));
     const ok = results.filter((x) => x.r.status === 200);
     const limit = results.filter((x) => x.r.status === 409);
-    expect(ok).toHaveLength(10);
+    expect(ok).toHaveLength(25);
     expect(limit).toHaveLength(1);
     const lr = limit[0].r.body;
     expect(lr.error).toBe("peer limit");
     expect(typeof lr.ticket).toBe("string");
     const lp = lr.peers as Record<string, unknown>[];
-    expect(lp).toHaveLength(10);
+    expect(lp).toHaveLength(25);
     expect(Object.keys(lp[0]).sort()).toEqual(["approved_by", "approves", "created", "enc_pub", "id", "logged_out", "platform", "reachable", "sign_pub"]);
     const n = await env.DB.prepare("SELECT count(*) AS n FROM peers WHERE account = ?1").bind(ok[0].peer.acct).first<{ n: number }>();
-    expect(n!.n).toBe(10);
+    expect(n!.n).toBe(25);
     // Retry with evict and the fresh 10-minute ticket.
     const lp0 = limit[0].peer;
     const k = { sign: lp0.sign };
@@ -166,7 +166,7 @@ describe("POST /peers", () => {
 
   it("peer limit: the renewed ticket never outlives 30 minutes from the first ticket", async () => {
     const email = randomEmail();
-    for (let i = 0; i < 10; i++) await newPeer(email, "android", null);
+    for (let i = 0; i < 25; i++) await newPeer(email, "android", null);
     const k = await keys();
     const now = Math.floor(Date.now() / 1000);
     const renew = async (t: string) => {
