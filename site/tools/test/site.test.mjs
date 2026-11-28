@@ -474,7 +474,7 @@ test("download: every Android channel, release asset names, certificate fingerpr
   for (const id of ["iphone", "chrome", "firefox"]) assert.ok(!new RegExp("<h[1-6][^>]* id=\"" + id + "\"").test(raw) && !raw.includes('href="#' + id + '"'), "download still has a section for " + id);
   const top = raw.slice(raw.indexOf("<ul>"), raw.indexOf("</ul>"));
   assert.ok(top.indexOf("Android") < top.indexOf("iPhone") && top.indexOf("iPhone") < top.indexOf("Chrome") && top.indexOf("Chrome") < top.indexOf("Firefox") && top.indexOf("Firefox") < top.indexOf("Command line"), "top list out of order");
-  assert.ok(top.includes('<li id="iphone"><a href="https://apps.apple.com/app/pusharmor/id6827796403">iPhone</a></li>'), "iPhone does not link to the App Store");
+  assert.ok(top.includes('<li id="iphone"><a href="https://apps.apple.com/app/pusharmor/id6827796403">iPhone / iPad</a></li>'), "iPhone does not link to the App Store");
   assert.ok(top.includes('<li id="chrome"><a href="https://chromewebstore.google.com/detail/pusharmor/eglfppbcdpmgpnckkgcjcmmbknjgeihd">Chrome</a></li>'), "Chrome does not link to the Chrome Web Store");
   assert.ok(top.includes('<li id="firefox"><a href="https://addons.mozilla.org/en-US/firefox/addon/pusharmor/">Firefox</a></li>'), "Firefox does not link to the add-on");
   assert.ok(t.includes("Obtainium: Add to Obtainium (below)"), "download lacks the Obtainium entry");
