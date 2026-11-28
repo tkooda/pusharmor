@@ -82,6 +82,7 @@ class DeviceTapCopyTest {
     private val app get() = ApplicationProvider.getApplicationContext<PaApp>()
     private val laptop = "A".repeat(40)
     private val phone = "C".repeat(40)
+    private var phoneLoggedOut = false
 
     private fun peer(id: String, name: String): Peer {
         val k = SoftwareKeyOps.generate()
@@ -104,7 +105,7 @@ class DeviceTapCopyTest {
             app.graph.keysOrNull = com.pusharmor.app.keys.KeystoreKeyOps.createFresh()
             app.graph.dao.putSelf(com.pusharmor.store.SelfEntity(id = "B".repeat(40), accountPrefix = ByteArray(9), name = "t"))
             app.graph.store.putPeer(peer(laptop, "Laptop"))
-            app.graph.store.putPeer(peer(phone, "Phone"))
+            app.graph.store.putPeer(peer(phone, "Phone").copy(loggedOut = phoneLoggedOut))
             app.graph.settings.saveSendTo(listOf(laptop, phone))
         }
         val vm = AppViewModel(app)
@@ -144,6 +145,20 @@ class DeviceTapCopyTest {
         assertEquals(UiText.shortDeviceId(phone), clip.getItemAt(0).text.toString())
         // no Send screen is asked for, and the saved choice is untouched
         assertEquals("$laptop,$phone", saved())
+        close(c)
+    }
+
+    @Test fun tapOnADeviceThatCannotReceiveStillCopiesItsId() {
+        var vmSeen: AppViewModel? = null
+        phoneLoggedOut = true
+        val (c, v) = show("Phone", { vm -> PeersScreen(vm) }) { vmSeen = it }
+        val card = generateSequence(nodes(v).first { text(it) == "Phone" }) { it.parent }
+            .first { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick) != null }
+        assertFalse(card.config.contains(SemanticsProperties.Disabled))
+        assertEquals(UiText.COPY_DEVICE_ID, card.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].label)
+        card.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+        frames(v, 5)
+        assertEquals("Device ID copied", vmSeen!!.message.value)
         close(c)
     }
 

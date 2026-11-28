@@ -712,8 +712,8 @@ private fun PeerRow(vm: AppViewModel, p: Peer, now: Long, highlighted: Boolean, 
     val lines = listOfNotNull(note, stateText)
     Column(modifier.then(if (highlighted) Modifier.background(cs.secondaryContainer) else Modifier)) {
         ListItem(
-            // A paired device that can receive copies its ID; a greyed one explains why.
-            modifier = Modifier.clickable(enabled = grey || p.inAll, onClickLabel = if (grey) null else UiText.COPY_DEVICE_ID, role = Role.Button) {
+            // A tap copies the device ID in every state; a greyed one explains why.
+            modifier = Modifier.clickable(onClickLabel = if (grey) null else UiText.COPY_DEVICE_ID, role = Role.Button) {
                 if (grey) vm.tapGreyed() else vm.message.value = UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(p.id)))
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -895,6 +895,7 @@ private fun WaitingSendAgain(vm: AppViewModel, p: Peer, now: Long) {
 /** Pairing card: header, fingerprint plate with Deny / Approve, or the other pairing states; footer with Cancel pairing request and the timeout. */
 @Composable
 private fun PairingCard(vm: AppViewModel, p: Peer, row: PairingRow, now: Long, modifier: Modifier) {
+    val context = LocalContext.current
     val x = label(p)
     val ex = LocalPaExtra.current
     val cs = MaterialTheme.colorScheme
@@ -922,7 +923,10 @@ private fun PairingCard(vm: AppViewModel, p: Peer, row: PairingRow, now: Long, m
     Column(modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(ex.tile).border(1.dp, ex.pairBorder, shape)
         // Bottom padding as wide as the gap above the footer, so Cancel pairing request does not sit on the border.
         .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 12.dp)) {
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        // A tap on the device's heading copies its ID.
+        Row(Modifier.clickable(onClickLabel = UiText.COPY_DEVICE_ID, role = Role.Button) {
+            vm.message.value = UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(p.id)))
+        }, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             IconTile(platformIcon(p.platform))
             Column {
                 val awaiting = row.state == PairState.SHOWN && p.waiting
