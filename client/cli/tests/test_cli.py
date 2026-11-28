@@ -170,20 +170,70 @@ def test_command_help_texts(capsys, monkeypatch):
     assert "send this file (up to 100 MB)\n" in out
     assert "--text  " in out and "force sending as plain text, not as any detected URL or phone number\n" in out
     out = help_of("pair")
-    assert out.startswith("usage: pusharmor pair ID\n")
-    assert re.search(r"\n  ID +device ID \(NNN-NNN-NNN\) from pusharmor devices\n", out)
+    assert out.startswith("usage: pusharmor pair [ID]\n")
+    assert re.search(r"\n  ID +device ID \(NNN-NNN-NNN\) from pusharmor devices; none: every device that wants to pair, until Ctrl\+C\n", out)
     assert help_of("listen").startswith("usage: pusharmor listen [--json | --tsv | --exec PROG | --quiet] [--files DIR]\n")
     assert "Change the name shown on your other devices for this device.\n" in help_of("rename")
     out = help_of("delete")
     assert "Remove a device from your account.\n" in out and "this device too" not in out
 
 
-def test_pair_without_an_id_is_a_usage_error(net, tmp_path, monkeypatch, capsys):
+WAITING = "info: Waiting for any incoming pairing requests for this device (%s), Ctrl+C to end.\n"
+
+
+def test_pair_without_an_id_continues_every_request_then_waits_for_more(net, tmp_path, monkeypatch, capsys):
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    ida, idb, idc = login(monkeypatch, a), login(monkeypatch, b), login(monkeypatch, c)
+    with monkeypatch.context() as m:
+        m.setattr(pa, "PAIR_WAIT_S", 0.3)
+        assert run(b, "pair", pa.device_id(ida)) == 1  # b's request waits for a
+    prompts = []
+    monkeypatch.setattr(pa, "input", lambda prompt="": "y", raising=False)
+    monkeypatch.setattr(pa, "ask", lambda prompt: prompts.append(prompt) or "y")
+    capsys.readouterr()
+    codes = {}
+    ta = threading.Thread(target=lambda: codes.__setitem__("a", run(a, "pair")))
+    ta.start()
+    assert run(b, "pair", pa.device_id(ida)) == 0  # a continues b's request
+    end, err = time.time() + 10, ""
+    while WAITING % pa.device_id(ida) not in err and time.time() < end:
+        err += capsys.readouterr().err
+        time.sleep(0.02)
+    assert WAITING % pa.device_id(ida) in err
+    assert run(c, "pair", pa.device_id(ida)) == 0  # a new request while a waits
+    end = time.time() + 10
+    while not pa.is_paired(state(a)["peers"].get(idc, {"pinned": False})) and time.time() < end:
+        time.sleep(0.02)
+    net.stop.set()
+    ta.join(30)
+    assert codes == {"a": 130}
+    da = state(a)
+    assert pa.is_paired(da["peers"][idb]) and pa.is_paired(da["peers"][idc])
+    assert sum(p.startswith("Does ") for p in prompts) == 4  # every code was compared, on both sides
+
+
+def test_pair_without_an_id_needs_a_terminal(net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "stdin", Stdin(tty=False))
     capsys.readouterr()
     assert run(tmp_path, "pair") == 2
-    assert capsys.readouterr() == (
-        "", "error: Unable to pair. No device ID was given. Run `pusharmor devices` to see device IDs.\n")
+    assert capsys.readouterr() == ("", "error: Unable to refresh the device list. pusharmor pair needs a terminal "
+                                       "to compare the pairing code. Run it in a terminal window.\n")
+
+
+def test_devices_makes_no_pairing_call_and_points_to_pair(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    ida, idb = login(monkeypatch, a), login(monkeypatch, b)
+    monkeypatch.setattr(pa, "PAIR_WAIT_S", 0.3)
+    assert run(a, "pair", pa.device_id(idb)) == 1  # a's request waits in b's push cache
+    before = len(net.log)
+    capsys.readouterr()
+    assert run(b, "devices") == 0
+    calls = net.log[before:]
+    assert not [c for c in calls if c[1].startswith(("/v1/pair/", "/v1/approve/"))], calls
+    out, err = capsys.readouterr()
+    assert pa.device_id(ida) in out and "wants to pair" in out
+    assert err.endswith("info: Run: `pusharmor pair` to continue pairing.\n")
 
 
 def test_device_id_must_match_exactly():
@@ -1162,7 +1212,7 @@ def test_devices_does_not_wait_when_a_pairing_reply_is_rate_limited(net, tmp_pat
     waits = []
     monkeypatch.setattr(pa.time, "sleep", waits.append)
     assert run(b, "devices") == 0
-    assert waits == [] and replies, (waits, replies)
+    assert waits == [] and replies == [], (waits, replies)  # devices leaves the replies to pair
 
 
 @pytest.mark.parametrize("fault", [socket.timeout, OSError])
@@ -2956,20 +3006,20 @@ def pair_posts(net):
     return posts
 
 
-def test_pair_list_sends_waiting_commit_once_per_run(net, tmp_path, monkeypatch, capsys):
+def test_resend_waiting_sends_the_commit_once_per_run(net, tmp_path, monkeypatch, capsys):
     lo, hi = two_devs(monkeypatch, net, tmp_path)
     lo.tap(hi)
     stored = lo.entry(hi)["msg"]
     posts = pair_posts(net)
     lo.cx.last_fetch = 0
-    assert pa.pair_list(lo.cx) == 0
-    assert pa.pair_list(lo.cx) == 0  # same run: no second send
+    pa.resend_waiting(lo.cx)
+    pa.resend_waiting(lo.cx)  # same run: no second send
     assert posts == [("/v1/pair/" + hi.id, stored)]
     settle(lo, hi)
     assert hi.entry(lo)["role"] == "X"
 
 
-def test_pair_list_sends_open_and_reply_and_skips_unauthorized(net, tmp_path, monkeypatch):
+def test_resend_waiting_sends_open_and_reply_and_skips_unauthorized(net, tmp_path, monkeypatch):
     lo, hi = two_devs(monkeypatch, net, tmp_path)
     lo.tap(hi)
     hi.pump()  # hi: X prompted, not authorized unless it was a reply case
@@ -2982,11 +3032,11 @@ def test_pair_list_sends_open_and_reply_and_skips_unauthorized(net, tmp_path, mo
     else:
         n, x = hi, lo
     assert n.entry(x)["state"] == "shown" and x.entry(n)["state"] in ("replied", "shown")
-    pa.pair_list(n.cx)
+    pa.resend_waiting(n.cx)
     assert [(p, c) for p, c in posts] == [("/v1/pair/" + x.id, n.entry(x)["msg"])]
     del posts[:]
     if x.entry(n)["state"] == "replied":
-        pa.pair_list(x.cx)
+        pa.resend_waiting(x.cx)
         assert posts == [("/v1/pair/" + n.id, x.entry(n)["msg"])]
     settle(lo, hi)
     at_compare_codes(lo, hi)  # the repeated open on a shown X entry changed nothing
@@ -3074,7 +3124,7 @@ def test_pair_and_register_calls_retry(monkeypatch):
         pass
 
     cx = Cx()
-    cx.api = api
+    cx.api, cx.list_only = api, False
     assert pa.post_pair(cx, "x", "a", "c") == "500"
     assert len(calls) == 3
 

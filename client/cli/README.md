@@ -36,7 +36,8 @@ distribution:
   `pairing`, `not_paired`, or `rejected`. A name not known yet is `null` in `--json` and
   `{UNKNOWN}` elsewhere.
 - `pusharmor pair ID` - pair with a device (ID from `pusharmor devices`): compare the
-  fingerprint on both devices, then confirm or reject.
+  fingerprint on both devices, then confirm or reject. Without an ID, `pusharmor pair` does
+  this for each device that wants to pair, then waits for more until you press Ctrl+C.
 - `pusharmor send -d ID TEXT` - send a URL or text to a paired device. `-d` is needed: give
   one device ID, or several separated by commas (`-d ID1,ID2,ID3`). `--text` sends a URL as
   plain text. With `-` or piped input it reads stdin.
@@ -104,6 +105,9 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
   an error that says when to try again. When the relay server cannot be reached, it tries
   once more after 1 second. Other commands say how long they wait when the relay server
   asks them to wait. A pairing request shows once per command.
+- `pusharmor pair` without an ID continues each pairing request in turn, then waits for
+  new ones until Ctrl+C. `pusharmor devices` only lists: it makes no pairing calls, and
+  says to run `pusharmor pair` when a device wants to pair.
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:

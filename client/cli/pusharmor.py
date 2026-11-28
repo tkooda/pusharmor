@@ -2137,6 +2137,7 @@ class Ctx:
         self.mode, self.target, self.emit, self.last_fetch, self.skipped = "", None, None, 0, False
         self.also = set()  # pair: the other devices already shown as also wanting to pair
         self.told = set()  # the devices whose pairing request was shown in this run
+        self.list_only = False  # devices: no pairing calls; pair continues them
         self.hinted = False  # listen: the hint to use --files was shown
 
     @property
@@ -2494,9 +2495,9 @@ def receive_pair(cx, pt):
             log(*n)
     if send:
         r = post_pair(cx, frm, "open", send)
-        if r not in ("sent", "429") and cx.mode == "pair" and frm == cx.target:
+        if r not in ("sent", "429", "skipped") and cx.mode == "pair" and frm == cx.target:
             raise Fail(pair_reason(r))  # its fingerprint would never show; pair again sends it
-        if r not in ("sent", "429"):
+        if r not in ("sent", "429", "skipped"):
             log("warning", 'Unable to continue pairing with %s. %s Run: `pusharmor pair %s` to try again.'
                 % (said(d, frm, p), pair_reason(r), device_id(frm)))
 
@@ -2604,7 +2605,9 @@ def on_open(cx, d, e, p, o, notes):
 
 
 def post_pair(cx, x, kind, c):
-    """POST /v1/pair/X once -> result word (sent, denied, not listening, ...)."""
+    """POST /v1/pair/X once -> result word (sent, denied, not listening, ...); skipped while devices lists."""
+    if cx.list_only:
+        return "skipped"
     try:
         j = cx.api.call("POST", "/v1/pair/" + x, {"k": kind, "c": c})
     except TempFail as e:
@@ -3524,9 +3527,12 @@ def drain_cache(cx):
 
 
 def pair_list(cx, fmt="table"):
+    """devices: list only. Pairing messages are read, but every pairing call waits for pair."""
+    cx.list_only = True
     cx.refresh()
-    resend_waiting(cx)
     drain_cache(cx)
+    if incoming(cx):
+        log("info", "Run: `pusharmor pair` to continue pairing.")
     with cx.store.state(write=False) as d:
         # id, added, platform key, status code, pairing code, name (None: unknown)
         rows = [(device_id(cx.me), local_date(d.get("created", 0)), "cli", "this_device", "", name_display(d["name"]))]
@@ -3565,18 +3571,61 @@ def cmd_devices(cx, args):
 
 
 def cmd_pair(cx, args):
-    if not args.id:
-        raise Fail("No device ID was given. Run `pusharmor devices` to see device IDs.", EXIT_USAGE,
-                   "Unable to pair.")
     cx.need()
     if not stdin_tty():
         raise Fail("pusharmor pair needs a terminal to compare the pairing code. Run it in a terminal window.",
                    EXIT_USAGE)
     cx.mode = "pair"
     cx.refresh()
-    x = cx.target = resolve_peer(cx, args.id, with_self=True)
+    if not args.id:
+        return pair_every(cx)
+    x = resolve_peer(cx, args.id, with_self=True)
     if x == cx.me:
         raise Fail("This is the device you are using. Choose another device.")
+    return pair_one(cx, x)
+
+
+def incoming(cx):
+    """The devices whose pairing request waits for this device, oldest first, with the request's c_N."""
+    with cx.store.state(write=False) as d:
+        es = [(e["started"], x, e["c_N"]) for x, e in d["pairs"].items()
+              if e["role"] == "X" and not e["approved"] and x in d["peers"]]
+    return [(x, c) for _, x, c in sorted(es)]
+
+
+def pair_every(cx):
+    """pair with no ID: pair ID for each incoming pairing request, then for each new one until Ctrl+C."""
+    done, stream = set(), None
+    while True:
+        for x, c in incoming(cx):
+            if (x, c) in done:
+                continue
+            done.add((x, c))
+            if stream is not None:
+                stream.close(False)
+                stream = None
+            try:
+                pair_one(cx, x)
+            except Fail as e:
+                if e.action:
+                    set_action(e.action)
+                log("error", str(e))
+            cx.target = None
+            set_action(ACTIONS["pair"])
+        if stream is None:
+            stream = start_receive(cx, drain_cache(cx).since, WAIT_TIMEOUT_S)
+            if not any(xc not in done for xc in incoming(cx)):
+                log("info", "Waiting for any incoming pairing requests for this device (%s), Ctrl+C to end."
+                    % device_id(cx.me))
+            continue
+        pt = stream.next()
+        if pt is not None:
+            pair_receive(cx, pt, stream)
+
+
+def pair_one(cx, x):
+    """pair ID: compare the code with this device, then confirm or reject."""
+    cx.target = x
     with cx.store.state(write=False) as d:
         set_action("Unable to pair with %s." % said(d, x))
     resend_waiting(cx, x)
@@ -3934,7 +3983,8 @@ COMMANDS = {
                 [(("--json",), {"action": "store_true", "help": "one JSON object per line"}),
                  (("--tsv",), {"action": "store_true", "help": "tab-separated lines"})]),
     "pair": (cmd_pair, "Pair with a device (compare the code, then confirm or reject).",
-             [(("id",), {"nargs": "?", "metavar": "ID", "help": "device ID (NNN-NNN-NNN) from pusharmor devices"})]),
+             [(("id",), {"nargs": "?", "metavar": "ID", "help": "device ID (NNN-NNN-NNN) from pusharmor devices; "
+                                                            "none: every device that wants to pair, until Ctrl+C"})]),
     "send": (cmd_send, "Send a URL, text, or a file to one or more paired devices.",
              [(("message",), {"nargs": "*", "metavar": "MESSAGE", "help": "text to send; - or none reads stdin"}),
               (("-f", "--file"), {"metavar": "PATH", "help": "send this file (up to 100 MB)"}),
@@ -3969,7 +4019,7 @@ ACTIONS = {"login": "Unable to log in.", "logout": "Unable to log out.", "pair":
 
 
 # Usage lines that argparse cannot write by itself.
-USAGES = {"devices": "%(prog)s [--json | --tsv]", "pair": "%(prog)s ID",
+USAGES = {"devices": "%(prog)s [--json | --tsv]", "pair": "%(prog)s [ID]",
           "send": "%(prog)s --id ID[,ID...] [--file PATH] [--text] [MESSAGE ...]",
           "listen": "%(prog)s [--json | --tsv | --exec PROG | --quiet] [--files DIR]"}
 
