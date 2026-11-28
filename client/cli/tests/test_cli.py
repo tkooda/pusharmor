@@ -1114,6 +1114,18 @@ def test_device_list_shows_a_device_that_wants_to_pair(net, tmp_path, monkeypatc
         assert len(row) == 1 and "  wants to pair  {UNKNOWN}" in row[0], row
 
 
+def test_a_commit_sent_again_shows_one_notice_per_run(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    ida, idb = login(monkeypatch, a), login(monkeypatch, b)
+    monkeypatch.setattr(pa, "PAIR_WAIT_S", 0.3)
+    for _ in range(3):  # each pair run sends the same commit again: three wait in b's push cache
+        assert run(a, "pair", pa.device_id(idb)) == 1
+    capsys.readouterr()
+    assert run(b, "devices") == 0
+    err = capsys.readouterr().err
+    assert err.count("wants to pair. Run: `pusharmor pair %s`" % pa.device_id(ida)) == 1, err
+
+
 def test_another_device_that_wants_to_pair_is_shown_once(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     ida, idb = login(monkeypatch, a), login(monkeypatch, b)

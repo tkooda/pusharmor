@@ -2125,6 +2125,7 @@ class Ctx:
         self.settings, self.keys, self.api = {}, None, None
         self.mode, self.target, self.emit, self.last_fetch, self.skipped = "", None, None, 0, False
         self.also = set()  # pair: the other devices already shown as also wanting to pair
+        self.told = set()  # the devices whose pairing request was shown in this run
         self.hinted = False  # listen: the hint to use --files was shown
 
     @property
@@ -2533,7 +2534,10 @@ def on_commit(cx, frm, c_n, listed):
             if dec["cap_counted"]:
                 d["pair_auto"] = [t for t in d["pair_auto"] if 0 <= now - t < PAIR_CAP_WINDOW_S] + [now]
         notice = dec["notice"]
-        if notice in ("commit", "represent"):
+        asks = notice in ("commit", "represent", "half_state")
+        if asks and frm in cx.told:
+            pass  # a pairing request shows once per run, however often it comes
+        elif notice in ("commit", "represent"):
             notes.append(pair_note(cx, d, frm, '%s wants to pair. Run: `pusharmor pair %s`'))
         elif notice == "crossing":
             notes.append(pair_note(cx, d, frm, 'Pairing with %s is in progress. (%s)'))
@@ -2542,6 +2546,8 @@ def on_commit(cx, frm, c_n, listed):
             notes.append(pair_note(cx, d, frm, '%s wants to pair again. Run: `pusharmor pair %s`'))
         else:
             notes.append(("warning", UNREADABLE))
+        if asks:
+            cx.told.add(frm)
     for n in notes:
         if n:
             log(*n)
