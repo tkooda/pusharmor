@@ -28,7 +28,7 @@
 ever be decrypted by your own paired devices. Each app and add-on checks everything the server sends, so the server
 cannot change a message or pose as one of your devices. Each device makes two key pairs (P-256), one for signing (ECDSA) and one for encryption (HPKE), and the private keys used to decrypt and sign messages never
 leave it. Where the device supports it, they are kept in its hardware key storage (the Secure
-Enclave on iPhone, the Android Keystore on Android). (The one exception is a short-lived throwaway key that the web delete-account page holds in your browser tab while you log in with Google or Apple. It is not a device key, and it cannot read messages.)</p>
+Enclave on iPhone and iPad, the Android Keystore on Android). (The one exception is a short-lived throwaway key that the web delete-account page holds in your browser tab while you log in with Google or Apple. It is not a device key, and it cannot read messages.)</p>
 
 <h2>What each party sees</h2>
 <div class="table-wrap">
