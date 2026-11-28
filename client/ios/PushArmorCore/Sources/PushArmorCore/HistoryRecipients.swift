@@ -10,13 +10,15 @@ public enum HistoryRecipients {
     public struct Line: Equatable, Sendable {
         public let name: String
         public let status: String
-        public init(name: String, status: String) { self.name = name; self.status = status }
+        /// The device's ID text as in the send results; a tap on the line copies that device's ID.
+        public let id: String
+        public init(name: String, status: String, id: String = "") { self.name = name; self.status = status; self.id = id }
     }
 
     /// The lines by name; empty for a send to one device. `name` gives the shown name of a device ID.
     public static func lines(_ results: [String: String], name: (String) -> String) -> [Line] {
         guard results.count >= 2 else { return [] }
-        let all = results.keys.sorted().map { Line(name: name($0), status: results[$0] == "sent" ? sent : failed) }
+        let all = results.keys.sorted().map { Line(name: name($0), status: results[$0] == "sent" ? sent : failed, id: $0) }
         return PeerLabel.sortedByName(all) { $0.name }
     }
 }

@@ -55,6 +55,11 @@ struct SettingsView: View {
                                             .foregroundColor(.secondaryText)
                                     }
                                 }
+                                .contentShape(Rectangle())
+                                .onTapGesture { if let id = model.me?.id { model.copyDeviceId(id.raw) } }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityHint("Copies the device ID")
                                 Spacer(minLength: 8)
                                 Button("Rename") {
                                     name = model.me?.name ?? ""

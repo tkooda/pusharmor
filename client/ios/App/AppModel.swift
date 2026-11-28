@@ -1152,12 +1152,15 @@ final class AppModel: ObservableObject {
 
     /// Copy from a screen: the value goes on the pasteboard and the banner says "Copied", or
     /// says to copy by hand when there was nothing to copy or the pasteboard took no text.
-    func copy(_ value: String) {
+    func copy(_ value: String, success: String = ToastText.copied) {
         if !value.isEmpty { UIPasteboard.general.string = value }
-        let r = ToastText.copyResult(value, pasteboardHasText: UIPasteboard.general.hasStrings)
+        let r = ToastText.copyResult(value, pasteboardHasText: UIPasteboard.general.hasStrings, success: success)
         toast = r.text
         toastIsSuccess = r.ok
     }
+
+    /// A tap on a device's name or ID: its device ID goes on the pasteboard.
+    func copyDeviceId(_ id: Data) { copy(Ids.deviceId(id), success: ToastText.deviceIdCopied) }
 
     /// Tap on a url: re-check the parsed scheme, then open it directly.
     func open(_ row: HistoryRow) {

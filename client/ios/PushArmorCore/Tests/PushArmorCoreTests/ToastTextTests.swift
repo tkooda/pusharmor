@@ -15,6 +15,15 @@ final class ToastTextTests: XCTestCase {
         }
     }
 
+    func testCopyDeviceIdToast() {
+        XCTAssertEqual(ToastText.deviceIdCopied, "Device ID copied")
+        let ok = ToastText.copyResult("123-456-789", pasteboardHasText: true, success: ToastText.deviceIdCopied)
+        XCTAssertEqual(ok.text, "Device ID copied")
+        XCTAssertTrue(ok.ok)
+        let bad = ToastText.copyResult("123-456-789", pasteboardHasText: false, success: ToastText.deviceIdCopied)
+        XCTAssertEqual(bad.text, ToastText.copyFailed)
+    }
+
     func testShownDropsOnlyTheLastPeriodOfEachLine() {
         XCTAssertEqual(ToastText.shown("Unable to send.\nThe relay server is not working right now. Try again later."),
                        "Unable to send\nThe relay server is not working right now. Try again later")

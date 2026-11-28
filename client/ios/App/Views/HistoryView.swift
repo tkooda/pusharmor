@@ -140,6 +140,7 @@ struct HistoryView: View {
 struct RecipientsList: View {
     let lines: [HistoryRecipients.Line]
     @State private var open = false
+    @EnvironmentObject var model: AppModel
 
     var body: some View {
         DisclosureGroup(HistoryRecipients.title, isExpanded: $open) {
@@ -150,7 +151,11 @@ struct RecipientsList: View {
                         Spacer(minLength: 8)
                         Text(l.status).foregroundColor(.secondaryText)
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture { if let id = PeerId(text: l.id) { model.copyDeviceId(id.raw) } }
                     .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(PeerId(text: l.id) == nil ? [] : .isButton)
+                    .accessibilityHint(PeerId(text: l.id) == nil ? "" : "Copies the device ID")
                 }
             }
             .padding(.top, 4)
@@ -246,10 +251,12 @@ struct HistoryRowView: View {
     }
 
     /// The one recipient's name when the message went to exactly one device and reached it (F22).
+    private var soleRecipientPeer: Peer? {
+        guard let obj = results, obj.count == 1, let only = obj.first, only.value == "sent" else { return nil }
+        return model.peers.first(where: { $0.id.text == only.key })
+    }
     private var soleRecipientName: String? {
-        guard let obj = results, obj.count == 1, let only = obj.first, only.value == "sent",
-              let p = model.peers.first(where: { $0.id.text == only.key })
-        else { return nil }
+        guard let p = soleRecipientPeer else { return nil }
         return model.historyLabel(p)
     }
 
@@ -323,6 +330,7 @@ struct HistoryRowView: View {
                             Text(cut.id + "\"").fixedSize()
                         }
                         .font(.caption).foregroundColor(.secondaryText)
+                        .onTapGesture { copyDeviceId(soleRecipientPeer) }
                     } else if let s = resultsSummary {
                         Text(s).font(.caption).foregroundColor(.secondaryText)
                     }
@@ -340,6 +348,11 @@ struct HistoryRowView: View {
         .accessibilityValue(isEvent || isUnknownType || selecting ? "" : (isOpen || fileOpen ? "Expanded" : "Collapsed"))
         .accessibilityAddTraits(selecting && selected ? [.isButton, .isSelected] : (selecting || !isEvent ? AccessibilityTraits.isButton : []))
         .accessibilityAction { selecting ? onToggle() : tap() }
+        .accessibilityActions {
+            if !selecting, let p = peer ?? soleRecipientPeer {
+                Button("Copy device ID") { model.copyDeviceId(p.id.raw) }
+            }
+        }
         .accessibilityAction(named: "Select") { if selecting { onToggle() } else { onLongPress() } }
     }
 
@@ -360,6 +373,7 @@ struct HistoryRowView: View {
 
     private var sender: some View {
         Text(senderName).font(unread ? .headline : .body)
+            .onTapGesture { copyDeviceId(peer) }
     }
 
     @ViewBuilder
@@ -394,6 +408,13 @@ struct HistoryRowView: View {
         } else {
             Text(d.formatted(.dateTime.month().day()))
         }
+    }
+
+    /// A tap on the device in a row copies its device ID; in select mode it toggles the row.
+    private func copyDeviceId(_ p: Peer?) {
+        if selecting { onToggle(); return }
+        guard let p else { return tap() }
+        model.copyDeviceId(p.id.raw)
     }
 
     private func tap() {
