@@ -142,9 +142,10 @@ FROM peers WHERE account = ?1`;
 export const W_DELALL = `DELETE FROM peers WHERE account = ?1`;
 export const W_DELACCT = `DELETE FROM accounts WHERE id = ?1 AND status IS NULL`;
 
-// Stored JSON caps per row, in chars. The trigger peers_json_cap (migrations/0004) refuses an
-// UPDATE that grows name or pending past them; d1.ts maps that to 413 "too large".
-export const NAME_JSON_MAX = 6000;
+// Stored JSON caps per row, in chars. The trigger peers_json_cap (migrations/0004, last replaced
+// in 0012) refuses an UPDATE that grows name or pending past them; d1.ts maps that to 413
+// "too large". NAME_JSON_MAX fits 49 name entries of MAX_NAME_ENTRY chars (52431 as JSON).
+export const NAME_JSON_MAX = 56000;
 export const PENDING_JSON_MAX = 16000;
 export const JSON_CAP_ERROR = "pa-json-cap";
 

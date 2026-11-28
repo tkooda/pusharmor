@@ -2,9 +2,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { PUSH_FAILED_COL } from "../src/db/sql";
 import { env } from "cloudflare:test";
-import { NAME_JSON_MAX, PENDING_JSON_MAX, PENDING_TTL_S } from "../src/db/sql";
+import { NAME_JSON_MAX, PENDING_JSON_MAX, PENDING_TTL_S, RM_JSON_MAX } from "../src/db/sql";
 import { expirePending } from "../src/scheduled";
 import { Log } from "../src/log";
+import { b64urlEncode } from "../src/codec/b64url";
+import { MAX_NAME_ENTRY } from "../src/codec/validate";
 import { call, initP256, message, newPeer, randomEmail, row, setAllow, testEnv, type Peer } from "./helpers";
 
 beforeAll(initP256);
@@ -28,19 +30,50 @@ async function family(n: number): Promise<Peer[]> {
   return out;
 }
 
+// A well-formed id in the account of p with no peers row.
+const ghostId = (p: Peer) => p.acct + b64urlEncode(crypto.getRandomValues(new Uint8Array(21)));
+
 describe("name and pending caps", () => {
   it("a rename that would grow name past the cap -> 413, row unchanged; a normal one passes", async () => {
     const [a, ...others] = await family(10);
     await setAllow(a, others.map((p) => p.id));
+    // One stored entry brings name to 5001 chars under the cap.
+    const fill = JSON.stringify({ [ghostId(a)]: message(NAME_JSON_MAX - 5048) });
+    await env.DB.prepare("UPDATE peers SET name = ?1 WHERE id = ?2").bind(fill, a.id).run();
     const big = Object.fromEntries(others.map((p) => [p.id, message(1024)]));
     let r = await call("PATCH", "/v1/peers/" + a.id, { name: big, m: {} }, { peer: a });
     expect(r.status).toBe(413);
     expect(r.body).toEqual({ error: "too large" });
-    expect(j((await row(a.id))!.name)).toEqual({});
+    expect((await row(a.id))!.name).toBe(fill);
     const normal = Object.fromEntries(others.map((p) => [p.id, message(400)]));
     r = await call("PATCH", "/v1/peers/" + a.id, { name: normal, m: {} }, { peer: a });
     expect(r.status).toBe(200);
     expect(((await row(a.id))!.name as string).length).toBeLessThanOrEqual(NAME_JSON_MAX);
+  });
+
+  it("names for 49 other devices at the largest entry size are stored (24 by rename, 25 already stored)", async () => {
+    const [a, ...others] = await family(25);
+    await setAllow(a, others.map((p) => p.id));
+    const stored = Object.fromEntries(Array.from({ length: 25 }, () => [ghostId(a), message(MAX_NAME_ENTRY)]));
+    await env.DB.prepare("UPDATE peers SET name = ?1 WHERE id = ?2").bind(JSON.stringify(stored), a.id).run();
+    const renamed = Object.fromEntries(others.map((p) => [p.id, message(MAX_NAME_ENTRY)]));
+    const r = await call("PATCH", "/v1/peers/" + a.id, { name: renamed, m: {} }, { peer: a });
+    expect(r.status).toBe(200);
+    const name = (await row(a.id))!.name as string;
+    expect(Object.keys(j(name))).toHaveLength(49);
+    expect(name.length).toBe(52431);
+    expect(name.length).toBeLessThanOrEqual(NAME_JSON_MAX);
+  });
+
+  it("the trigger allows name at exactly the cap and refuses one char more", async () => {
+    const [a] = await family(1);
+    const set = (v: string) => env.DB.prepare("UPDATE peers SET name = ?1 WHERE id = ?2").bind(v, a.id).run();
+    const at = JSON.stringify({ x: message(NAME_JSON_MAX - 8) });
+    expect(at.length).toBe(NAME_JSON_MAX);
+    await set(at);
+    const over = JSON.stringify({ xy: message(NAME_JSON_MAX - 8) });
+    await expect(set(over)).rejects.toThrow(/pa-json-cap/);
+    expect((await row(a.id))!.name).toBe(at);
   });
 
   it("an approve that would grow pending past the cap -> 413, row unchanged", async () => {
@@ -209,6 +242,22 @@ describe("migration 0010 on existing rows", () => {
     const after = (await env.DB.prepare("SELECT * FROM peers ORDER BY id").all()).results;
     expect(after).toEqual(before.map((r) => ({ ...r, version: null })));
     expect(await row(b.id)).toMatchObject({ version: null });
+  });
+});
+
+describe("migration 0012 on existing rows", () => {
+  it("replaces only the cap trigger: rows unchanged, name cap raised, pending and rm caps kept", async () => {
+    const [a, b] = await family(2);
+    await env.DB.prepare("UPDATE peers SET name = ?1, logged_out = 1 WHERE id = ?2").bind(JSON.stringify({ [a.id]: message(400) }), b.id).run();
+    const q = (prefix: string) => env.TEST_MIGRATIONS.find((m) => m.name.startsWith(prefix))!.queries;
+    const before = (await env.DB.prepare("SELECT * FROM peers ORDER BY id").all()).results;
+    for (const s of q("0012")) await env.DB.prepare(s).run();
+    expect((await env.DB.prepare("SELECT * FROM peers ORDER BY id").all()).results).toEqual(before);
+    const set = (col: string, v: string) => env.DB.prepare(`UPDATE peers SET ${col} = ?1 WHERE id = ?2`).bind(v, a.id).run();
+    await set("name", JSON.stringify({ x: message(NAME_JSON_MAX - 8) }));
+    await expect(set("name", JSON.stringify({ xy: message(NAME_JSON_MAX - 8) }))).rejects.toThrow(/pa-json-cap/);
+    await expect(set("pending", JSON.stringify({ x: message(PENDING_JSON_MAX) }))).rejects.toThrow(/pa-json-cap/);
+    await expect(set("rm", JSON.stringify({ x: message(RM_JSON_MAX) }))).rejects.toThrow(/pa-json-cap/);
   });
 });
 
