@@ -37,9 +37,10 @@ distribution:
   `{UNKNOWN}` elsewhere.
 - `pusharmor pair ID` - pair with a device (ID from `pusharmor devices`): compare the
   fingerprint on both devices, then confirm or reject.
-- `pusharmor send TEXT` - send a URL or text to all paired devices; `-d ID` for one,
-  `--text` to send a URL as plain text. With `-` or piped input it reads stdin.
-- `pusharmor send --file PATH` (`-f`) - send a small file to all paired devices (`-d ID` for one). It is
+- `pusharmor send -d ID TEXT` - send a URL or text to a paired device. `-d` is needed: give
+  one device ID, or several separated by commas (`-d ID1,ID2,ID3`). `--text` sends a URL as
+  plain text. With `-` or piped input it reads stdin.
+- `pusharmor send -d ID --file PATH` (`-f`) - send a small file to the devices given with `-d`. It is
   end-to-end encrypted and expires on the relay server at the time shown after the send.
 - `pusharmor listen` - print messages as they arrive; `--json`, `--tsv`, `--quiet` (print
   nothing to stdout, for example with `--files DIR`), or
@@ -97,6 +98,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 
 ## Changes since 0.0.57
 
+- `pusharmor send` no longer sends to all paired devices. It needs `-d` with one device ID,
+  or several separated by commas (`-d ID1,ID2`); `send --file` too.
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:

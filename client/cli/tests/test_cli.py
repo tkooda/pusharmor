@@ -23,6 +23,7 @@ import fake_relay  # noqa: E402
 import helpers  # noqa: E402
 from fake_relay import Net  # noqa: E402
 
+PH = "123-456-789"  # a well-formed device ID that no test device has
 CODE = "A" * 22 + "bcd_-0123456"
 
 
@@ -162,9 +163,9 @@ def test_command_help_texts(capsys, monkeypatch):
             pa.main([name, "--help"])
         return capsys.readouterr().out
     out = help_of("send")
-    assert out.startswith("usage: pusharmor send [--file PATH] [--id ID] [--text] [MESSAGE")
-    assert "Send a URL, text, or a file to a paired device.\n" in out and "--to" not in out
-    assert re.search(r"-d( ID)?, --id ID +device ID \(NNN-NNN-NNN\) from pusharmor devices\n", out)
+    assert out.startswith("usage: pusharmor send --id ID[,ID...] [--file PATH] [--text] [MESSAGE")
+    assert "Send a URL, text, or a file to one or more paired devices.\n" in out and "--to" not in out
+    assert re.search(r"-d( ID)?, --id ID +device ID \(NNN-NNN-NNN\) from pusharmor devices; for several, use commas: ID1,ID2\n", out)
     assert "send this file (up to 100 MB)\n" in out
     assert "--text  " in out and "force sending as plain text, not as any detected URL or phone number\n" in out
     out = help_of("pair")
@@ -334,7 +335,7 @@ def test_windows_runs_with_msvcrt_locks_and_no_posix_checks(as_windows, net, mon
         for path in (cfg, cfg / "keys", cfg / "keys" / "private.toml", cfg / "devices.toml"):
             path.chmod(0o777)  # no mode check on Windows: the private profile folder protects the files
     capsys.readouterr()
-    assert pa.main(["send", "hi"]) == 4
+    assert pa.main(["send", "-d", PH, "hi"]) == 1
     assert capsys.readouterr().err.startswith("error: ")
 
 
@@ -498,7 +499,7 @@ def test_version_refused(tmp_path):
 
 
 def test_not_logged_in(tmp_path, capsys):
-    assert pa.main(["--config", str(tmp_path), "send", "hi"]) == 3
+    assert pa.main(["--config", str(tmp_path), "send", "-d", PH, "hi"]) == 3
     assert capsys.readouterr().err.splitlines() == ["error: Unable to send. " + pa.NOT_LOGGED_IN]
 
 
@@ -673,7 +674,7 @@ def test_pair_send_listen(net, tmp_path, monkeypatch, capsys):
         assert state(a)["peers"][idb]["n"] == n0 + 1
 
     net.hooks[("POST", "send")] = check
-    assert run(a, "send", "https://example.com/a b") == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "https://example.com/a b") == 0
     del net.hooks[("POST", "send")]
     monkeypatch.setattr(sys, "stdin", Stdin(tty=False, data="line one\n\tline two\n".encode()))
     assert run(a, "send", "-d", pa.device_id(idb)) == 0
@@ -940,7 +941,7 @@ def test_peer_list_opens_stored_remove_messages(net, tmp_path, monkeypatch, caps
 def test_listen_keeps_a_message_it_could_not_show(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     pair_two(monkeypatch, net, a, b)
-    assert run(a, "send", "caf\u00e9 one") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "caf\u00e9 one") == 0
     net.stop.set()
     capsys.readouterr()
     real = sys.stdout
@@ -963,7 +964,7 @@ def test_listen_exec_replaces_nul_and_lone_surrogates(net, tmp_path, monkeypatch
     pair_two(monkeypatch, net, a, b)
     orig = pa.msg_json
     monkeypatch.setattr(pa, "msg_json", lambda n, t, v, *m: orig(n, t, "a\x00b\ud800" if v == "zz" else v, *m))
-    assert run(a, "send", "zz") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "zz") == 0
     monkeypatch.setattr(pa, "msg_json", orig)
     out, prog = tmp_path / "out", tmp_path / "prog"
     prog.write_text('#!/bin/sh\nprintf %%s "$5" >> "%s"\n' % out)
@@ -979,8 +980,8 @@ def test_listen_exec_replaces_nul_and_lone_surrogates(net, tmp_path, monkeypatch
 def test_listen_exec_program_output_is_prefixed_line_by_line(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     pair_two(monkeypatch, net, a, b)
-    assert run(a, "send", "one") == 0
-    assert run(a, "send", "two") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "one") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "two") == 0
     prog, gate = tmp_path / "prog", tmp_path / "gate"
     # the first line must reach stdout before the program goes on: it waits for the test to see it
     prog.write_text('#!/bin/sh\necho "out $5"\ni=0\nwhile [ "$5" = one ] && [ ! -e "%s" ] && [ $i -lt 500 ]; do\n'
@@ -1010,7 +1011,7 @@ def test_listen_exec_program_output_is_prefixed_line_by_line(net, tmp_path, monk
 def test_listen_exec_silent_program_prints_nothing(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     pair_two(monkeypatch, net, a, b)
-    assert run(a, "send", "one") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "one") == 0
     prog = tmp_path / "prog"
     prog.write_text("#!/bin/sh\nexit 0\n")
     prog.chmod(0o755)
@@ -1025,12 +1026,12 @@ def test_send_reads_a_bounded_amount_of_stdin(net, tmp_path, monkeypatch, capsys
     login(monkeypatch, tmp_path)
     big = Stdin(tty=False, data=b"x" * (3 << 20))
     monkeypatch.setattr(sys, "stdin", big)
-    assert run(tmp_path, "send") == 2
+    assert run(tmp_path, "send", "-d", PH) == 2
     assert "The message is longer than 2000 characters." in capsys.readouterr().err
     assert big.buffer.tell() == pa.SEND_CAP * 4 + 1
     monkeypatch.setattr(sys, "stdin", Stdin(tty=False, data=b"y" * 100 + b"\n"))
-    assert run(tmp_path, "send") == 4
-    assert "No device is paired yet. Run `pusharmor devices` to see your devices." in capsys.readouterr().err
+    assert run(tmp_path, "send", "-d", PH) == 1
+    assert "No device matches \"%s\". Run `pusharmor devices` to see device IDs." % PH in capsys.readouterr().err
 
 
 def test_pair_timeouts_quote_the_device_name(net, tmp_path, monkeypatch, capsys):
@@ -1182,7 +1183,7 @@ def test_group_writable_is_refused_even_with_a_user_private_group(name, members,
     for path in (cfg, cfg / "devices.toml"):
         path.chmod(0o775 if path == cfg else 0o664)
         capsys.readouterr()
-        assert run(cfg, "send", "hi") == 1
+        assert run(cfg, "send", "-d", PH, "hi") == 1
         assert capsys.readouterr().err == (
             "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (path, path))
         path.chmod(0o700 if path == cfg else 0o600)
@@ -1244,12 +1245,12 @@ def test_config_folder_and_state_files_others_can_change_are_refused(net, tmp_pa
     assert stat.S_IMODE(os.stat(cfg).st_mode) == 0o700
     capsys.readouterr()
     cfg.chmod(0o777)
-    assert run(cfg, "send", "hi") == 1
+    assert run(cfg, "send", "-d", PH, "hi") == 1
     assert capsys.readouterr().err == (
         "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (cfg, cfg))
     _group(monkeypatch, "me", [])
     cfg.chmod(0o775)  # group-writable, even with the user's own private primary group: refused
-    assert run(cfg, "send", "hi") == 1
+    assert run(cfg, "send", "-d", PH, "hi") == 1
     assert "can be changed by other users" in capsys.readouterr().err
     cfg.chmod(0o700)
     for name in ("devices.toml", "settings.toml"):
@@ -1258,11 +1259,11 @@ def test_config_folder_and_state_files_others_can_change_are_refused(net, tmp_pa
             path.write_text("")
         path.chmod(0o666)
         capsys.readouterr()
-        assert run(cfg, "send", "hi") == 1
+        assert run(cfg, "send", "-d", PH, "hi") == 1
         assert capsys.readouterr().err == (
             "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (path, path))
         path.chmod(0o644)
-    assert run(cfg, "send", "hi") == 4
+    assert run(cfg, "send", "-d", PH, "hi") == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="checks POSIX modes of link targets")
@@ -1284,22 +1285,22 @@ def test_symlinked_config_folder_files_and_chains_are_followed(net, tmp_path, mo
     top = tmp_path / "top"
     top.symlink_to(cfg)  # the folder through a chain of two links
     capsys.readouterr()
-    assert run(top, "send", "hi") == 4
+    assert run(top, "send", "-d", PH, "hi") == 1
     assert run(top, "rename", "zz") == 0
     assert os.path.islink(real / "devices.toml") and state(store)["name"] == "zz"
     assert [n for n in os.listdir(real) if n.startswith(".tmp-")] == []
     for name in ("devices.toml", "settings.toml"):  # the target gets the same check as a file
         (store / name).chmod(0o666)
         capsys.readouterr()
-        assert run(top, "send", "hi") == 1
+        assert run(top, "send", "-d", PH, "hi") == 1
         assert capsys.readouterr().err == "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (
             top / name, top / name)
         (store / name).chmod(0o600)
     real.chmod(0o777)
-    assert run(top, "send", "hi") == 1
+    assert run(top, "send", "-d", PH, "hi") == 1
     assert "can be changed by other users" in capsys.readouterr().err
     real.chmod(0o700)
-    assert run(top, "send", "hi") == 4
+    assert run(top, "send", "-d", PH, "hi") == 1
 
 
 def test_unsupported_toml_value_is_damaged(net, tmp_path, monkeypatch, capsys):
@@ -1307,7 +1308,7 @@ def test_unsupported_toml_value_is_damaged(net, tmp_path, monkeypatch, capsys):
     path = tmp_path / "devices.toml"
     path.write_text("x = 1.5\n" + path.read_text())
     capsys.readouterr()
-    assert run(tmp_path, "send", "hi") == 1
+    assert run(tmp_path, "send", "-d", PH, "hi") == 1
     assert capsys.readouterr().err == "error: Unable to send. The file '%s' is damaged. Delete it and log in again.\n" % path
 
 
@@ -1319,7 +1320,7 @@ def test_listen_exec_missing_program_keeps_the_message(net, tmp_path, monkeypatc
     if prog == "NOEXEC":
         prog = str(tmp_path / "noexec")
         open(prog, "w").close()
-    assert run(a, "send", "keep me") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "keep me") == 0
     net.stop.set()
     since = state(b).get("since", "")
     capsys.readouterr()
@@ -1334,25 +1335,65 @@ def test_send_to_24_devices_is_one_call(net, tmp_path, monkeypatch, capsys):
     net.limit = 25
     a = tmp_path / "a"
     ida = login(monkeypatch, a)
+    ids = []
     for i in range(24):
         b = tmp_path / ("b%d" % i)
-        pair_two(monkeypatch, net, a, b, (ida, login(monkeypatch, b)))
+        ids.append(pa.device_id(pair_two(monkeypatch, net, a, b, (ida, login(monkeypatch, b)))[1]))
     assert len(net.peers) == 25
     sends = net.log.count(("POST", "/v1/send"))
     capsys.readouterr()
-    assert run(a, "send", "hi") == 0
+    assert run(a, "send", "-d", ",".join(ids), "hi") == 0
     assert net.log.count(("POST", "/v1/send")) == sends + 1
     assert capsys.readouterr().err.endswith("Sent to 24 of 24 devices.\n")
 
 
+def test_send_needs_a_device_id(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    pair_two(monkeypatch, net, a, b)
+    src = tmp_path / "x.txt"
+    src.write_bytes(b"x")
+    sends = net.log.count(("POST", "/v1/send"))
+    why = ("error: Unable to send. No device ID was given. Give one or more with -d, for example -d ID or "
+           "-d ID1,ID2. Run `pusharmor devices` to see device IDs.\n")
+    for argv in (["hi"], ["-f", str(src)], ["-d", ",", "hi"], ["-d", "", "hi"]):
+        capsys.readouterr()
+        assert run(a, "send", *argv) == pa.EXIT_USAGE, argv
+        assert capsys.readouterr().err == why, argv
+    assert net.log.count(("POST", "/v1/send")) == sends and net.posts == []
+
+
+def test_send_d_takes_several_ids_and_keeps_the_message(net, tmp_path, monkeypatch, capsys):
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    ida, idb = pair_two(monkeypatch, net, a, b)
+    idc = pair_two(monkeypatch, net, a, c, (ida, login(monkeypatch, c)))[1]
+    got = []
+    net.hooks[("POST", "send")] = lambda m, p, h, body: got.append(sorted(json.loads(body)["m"]))
+    sb, sc = pa.device_id(idb), pa.device_id(idc)
+    for argv, to in ((["-d", sb + "," + sc], [idb, idc]), (["--id", " %s , %s " % (sb, sc)], [idb, idc]),
+                     (["-d", sb, "-d", sc], [idb, idc]), (["-d", sb], [idb])):
+        del got[:]
+        capsys.readouterr()
+        assert run(a, "send", *argv, "hi", "there") == 0, argv
+        assert got == [sorted(to)], argv
+        n = len(to)
+        assert capsys.readouterr().err.endswith("Sent to %d of %d device%s.\n" % (n, n, "" if n == 1 else "s"))
+    del net.hooks[("POST", "send")]
+    net.stop.set()
+    capsys.readouterr()
+    assert run(b, "listen", "--json") == 130
+    assert [json.loads(x)["body"] for x in capsys.readouterr().out.splitlines()] == ["hi there"] * 4
+
+
 def test_send_no_devices_and_logout(net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
-    assert run(tmp_path, "send", "hi") == 4
-    assert run(tmp_path, "send") == 2
+    capsys.readouterr()
+    assert run(tmp_path, "send", "-d", PH, "hi") == 1
+    assert 'No device matches "%s". Run `pusharmor devices` to see device IDs.' % PH in capsys.readouterr().err
+    assert run(tmp_path, "send", "-d", PH) == 2
     assert run(tmp_path, "rename", 'bad "name"') == 2
     answers(monkeypatch)  # logout must never prompt
     assert run(tmp_path, "logout") == 0 and state(tmp_path)["reg"] == "logged_out"
-    assert run(tmp_path, "send", "hi") == 3
+    assert run(tmp_path, "send", "-d", PH, "hi") == 3
     answers(monkeypatch, CODE)
     assert run(tmp_path, "login") == 0 and state(tmp_path)["reg"] == "registered"
 
@@ -1374,11 +1415,11 @@ def test_logout_local_first_and_retried(net, tmp_path, monkeypatch, capsys):
     assert "try again" in capsys.readouterr().err
     assert net.peers[me]["logged_out"] is False
     # still down: the next run keeps it pending
-    assert run(tmp_path, "send", "hi") == 3
+    assert run(tmp_path, "send", "-d", PH, "hi") == 3
     assert state(tmp_path)["logout_pending"] is True
     # server back: the next run sends it and clears the pending flag
     down[0] = False
-    assert run(tmp_path, "send", "hi") == 3
+    assert run(tmp_path, "send", "-d", PH, "hi") == 3
     assert net.peers[me]["logged_out"] is True and "logout_pending" not in state(tmp_path)
     # not logged in or already logged out: exit 0, plain sentence
     capsys.readouterr()
@@ -1401,14 +1442,14 @@ def test_logout_pending_dropped_when_device_gone(net, tmp_path, monkeypatch):
     assert run(tmp_path, "logout") == 0 and state(tmp_path)["logout_pending"] is True
     net.hooks.clear()
     del net.peers[me]
-    run(tmp_path, "send", "hi")
+    run(tmp_path, "send", "-d", PH, "hi")
     assert "logout_pending" not in state(tmp_path)
 
 
 def test_closed_stdin(net, tmp_path, monkeypatch, capsys):
     me = login(monkeypatch, tmp_path)
     monkeypatch.setattr(sys, "stdin", None)  # pusharmor ... <&-
-    assert run(tmp_path, "send") == 2 and run(tmp_path, "send", "-") == 2
+    assert run(tmp_path, "send", "-d", PH) == 2 and run(tmp_path, "send", "-d", PH, "-") == 2
     assert run(tmp_path, "pair", "abcdef") == 2 and run(tmp_path / "new", "login") == 2
     assert run(tmp_path, "delete", pa.device_id(me)) == 2
     assert "Traceback" not in capsys.readouterr().err
@@ -1417,10 +1458,10 @@ def test_closed_stdin(net, tmp_path, monkeypatch, capsys):
 def test_bad_config_path_is_named(net, tmp_path, capsys):
     f = tmp_path / "afile"
     f.write_text("x")
-    assert run(f, "send", "hi") == 2
+    assert run(f, "send", "-d", PH, "hi") == 2
     assert str(f) in capsys.readouterr().err
     gone = tmp_path / "nope" / "x"
-    assert run(gone, "send", "hi") == 3
+    assert run(gone, "send", "-d", PH, "hi") == 3
     assert str(gone) in capsys.readouterr().err
 
 
@@ -1447,7 +1488,7 @@ def test_send_failures_are_sentences(net, tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     for word, text in [("failed:net", pa.SEND_FAILED), ("logged out", pa.SEND_WHY["logged out"])]:
         net.hooks[("POST", "send")] = lambda m, p, h, body, w=word: net.reply(200, {"r": {idb: w}})
-        assert run(a, "send", "hi") == 4
+        assert run(a, "send", "-d", pa.device_id(idb), "hi") == 4
         err = capsys.readouterr().err
         assert ('error: Unable to send to "%s". ' % pa.peer_label(state(a)["peers"][idb]) + text + "\n" in err
                 and ": " + word not in err)
@@ -1459,7 +1500,7 @@ def test_relay_error_text_is_cleaned_and_short(net, tmp_path, monkeypatch, capsy
     capsys.readouterr()
     for status, word in ((400, "\x1b]0;x\x07bad\u202e"), (401, "w" * 200)):
         net.hooks[("POST", "send")] = lambda m, p, h, body, s=status, w=word: net.reply(s, {"error": w})
-        assert run(a, "send", "hi") == 1
+        assert run(a, "send", "-d", pa.device_id(idb), "hi") == 1
         err = capsys.readouterr().err
         assert "\x1b" not in err and "\x07" not in err and "\u202e" not in err
         assert "bad" not in err and "www" not in err
@@ -1472,7 +1513,7 @@ def test_relay_error_text_is_cleaned_and_short(net, tmp_path, monkeypatch, capsy
 def test_send_too_long(net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
     capsys.readouterr()
-    assert run(tmp_path, "send", "x" * 2049) == 2
+    assert run(tmp_path, "send", "-d", PH, "x" * 2049) == 2
     assert capsys.readouterr().err.splitlines() == ["error: Unable to send. The message is longer than 2000 characters."]
 
 
@@ -1547,7 +1588,7 @@ def test_damaged_state_file_is_one_line_exit_1(monkeypatch, tmp_path, net, capsy
     path.chmod(0o600)
     capsys.readouterr()
     monkeypatch.setattr(sys, "stdin", Stdin(tty=False, data=b"hi"))
-    assert run(cfg, "send", "hi") == 1
+    assert run(cfg, "send", "-d", PH, "hi") == 1
     err = capsys.readouterr().err.strip()
     assert "Traceback" not in err
     if rel == os.path.join("keys", "private.toml"):
@@ -1569,7 +1610,7 @@ def test_damaged_state_shape_is_one_line_exit_1(change, monkeypatch, tmp_path, n
     change(d)
     path.write_text(pa.toml_dumps(d))
     capsys.readouterr()
-    for argv, action in ((["send", "hi"], "Unable to send."), (["devices"], "Unable to refresh the device list."),
+    for argv, action in ((["send", "-d", PH, "hi"], "Unable to send."), (["devices"], "Unable to refresh the device list."),
                          (["listen"], "Unable to turn on notifications."), (["rename", "zz"], "Unable to rename this device."),
                          (["logout"], "Unable to log out.")):
         assert run(cfg, *argv) == 1
@@ -1603,7 +1644,7 @@ def test_unusable_keys_are_one_line_and_kept(change, monkeypatch, tmp_path, net,
     path.chmod(0o600)
     before = path.read_bytes()
     capsys.readouterr()
-    assert run(cfg, "send", "hi") == 1
+    assert run(cfg, "send", "-d", PH, "hi") == 1
     err = capsys.readouterr().err
     assert err == (
         "error: Unable to send. This device's keys have become unusable. Delete '%s', then log in again. "
@@ -1645,7 +1686,7 @@ def test_unreadable_file_is_one_line(monkeypatch, tmp_path, net, capsys):
     os.unlink(cfg / "devices.toml")
     os.mkdir(cfg / "devices.toml")
     capsys.readouterr()
-    assert run(cfg, "send", "hi") == 1
+    assert run(cfg, "send", "-d", PH, "hi") == 1
     err = capsys.readouterr().err
     assert err == "error: Unable to send. '%s' must be a file that you own.\n" % (cfg / "devices.toml")
 
@@ -1668,7 +1709,7 @@ def test_file_without_permission(monkeypatch, tmp_path, net, capsys):
     cfg = _logged_in(monkeypatch, tmp_path, net)
     (cfg / "devices.toml").chmod(0)
     capsys.readouterr()
-    assert run(cfg, "send", "hi") == 1
+    assert run(cfg, "send", "-d", PH, "hi") == 1
     assert capsys.readouterr().err == "error: Unable to send. Cannot read or write '%s': Permission denied.\n" % (
         cfg / "devices.toml")
 
@@ -1822,7 +1863,7 @@ def test_redirect_is_not_followed():
                                     "https://\\u0080"])
 def test_bad_server_setting(tmp_path, server, capsys):
     (tmp_path / "settings.toml").write_text('server = "%s"\n' % server)
-    assert run(tmp_path, "send", "hi") == 1
+    assert run(tmp_path, "send", "-d", PH, "hi") == 1
     assert capsys.readouterr().err == ('error: Unable to send. The setting "server" in \'%s\' must be a web address that starts with '
                                        "https://, such as https://example.com.\n" % (tmp_path / "settings.toml"))
 
@@ -1887,7 +1928,7 @@ def test_too_deep_nesting(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(s, "connect", lambda: setattr(s, "resp", Lines([b'{"a":' + deep + b"}\n"])))
     assert s.next(time.time() + 5) is None
     (tmp_path / "settings.toml").write_text("a = " + "[" * 100000)
-    assert run(tmp_path, "send", "hi") == 1
+    assert run(tmp_path, "send", "-d", PH, "hi") == 1
     assert capsys.readouterr().err == "error: Unable to send. The file '%s' has a mistake (nested too deeply). Fix it or delete it.\n" % (
         tmp_path / "settings.toml")
 
@@ -2199,7 +2240,7 @@ def test_unknown_device_error_is_one_line(net, tmp_path, monkeypatch, capsys):
 
 def test_not_logged_in_is_one_line(tmp_path, capsys):
     (tmp_path / "c").mkdir(mode=0o700)
-    assert run(tmp_path / "c", "send", "hi") == pa.EXIT_LOGIN
+    assert run(tmp_path / "c", "send", "-d", PH, "hi") == pa.EXIT_LOGIN
     assert capsys.readouterr().err.splitlines() == ["error: Unable to send. This device is not logged in. Run: `pusharmor login`"]
 
 
@@ -2220,7 +2261,7 @@ def test_send_per_device_error_is_one_line(word, line, net, tmp_path, monkeypatc
     name = pa.peer_label(state(a)["peers"][idb])
     net.hooks[("POST", "send")] = lambda *x: net.reply(200, {"r": {idb: word}})
     capsys.readouterr()
-    assert run(a, "send", "hi") == pa.EXIT_SEND
+    assert run(a, "send", "-d", pa.device_id(idb), "hi") == pa.EXIT_SEND
     cap = capsys.readouterr()
     assert cap.err.splitlines() == ["error: " + line % name, "Sent to 0 of 1 device."] and cap.out == ""
 
@@ -2254,7 +2295,7 @@ def test_notify_program_that_fails_is_one_line(tmp_path, capsys):
 def test_listen_error_is_one_line_and_listening_continues(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     pair_two(monkeypatch, net, a, b)
-    assert run(a, "send", "hi") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "hi") == 0
     net.stop.set()
 
     def offline(cx, pt, src="push"):
@@ -2334,7 +2375,7 @@ def test_sent_content_carries_a_22_char_id_and_controls_do_not(net, tmp_path, mo
     seen = []
     orig = pa.build_message
     monkeypatch.setattr(pa, "build_message", lambda *x, **k: seen.append(x[5]) or orig(*x, **k))
-    assert run(a, "send", "hello") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "hello") == 0
     o = json.loads(seen[-1])
     assert o["text"] == "hello" and re.fullmatch(r"[A-Za-z0-9_-]{22}", o["id"])
     assert "id" in json.loads(pa.msg_json(5, "logout", 1))
@@ -2387,8 +2428,11 @@ def test_command_texts_are_the_approved_sentences(net, tmp_path, monkeypatch, ca
         return capsys.readouterr().err
 
     me = login(monkeypatch, tmp_path)
-    assert err_of(2, "send") == "error: Unable to send. There is no message to send. Give a message, or pipe text into pusharmor send.\n"
-    assert err_of(2, "send", "   ") == "error: Unable to send. The message is empty.\n"
+    assert err_of(2, "send", "hi") == (
+        "error: Unable to send. No device ID was given. Give one or more with -d, for example -d ID or -d ID1,ID2. "
+        "Run `pusharmor devices` to see device IDs.\n")
+    assert err_of(2, "send", "-d", PH) == "error: Unable to send. There is no message to send. Give a message, or pipe text into pusharmor send.\n"
+    assert err_of(2, "send", "-d", PH, "   ") == "error: Unable to send. The message is empty.\n"
     assert err_of(1, "send", "--to", "abcdef", "hi") == (
         'error: Unable to send. No device matches "abcdef". Run `pusharmor devices` to see device IDs.\n')
     assert err_of(2, "rename", 'bad "name"') == "error: Unable to rename this device. Invalid characters\n"
@@ -2435,7 +2479,7 @@ def test_every_stderr_line_has_a_severity_prefix(net, tmp_path, monkeypatch, cap
     cap = capsys.readouterr()
     assert cap.out == ""  # login and pair: prompts and messages only, all on stderr
     assert any(x.startswith("info: Waiting for ") and x.endswith(" Press Ctrl+C to stop.") for x in cap.err.splitlines())
-    assert run(a, "send", "hi") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "hi") == 0
     cap = capsys.readouterr()
     assert cap.out == "" and cap.err == "Sent to 1 of 1 device.\n"
     net.stop.set()
@@ -2489,7 +2533,7 @@ def test_rename_saves_the_name_with_spaces_cleaned_up(net, tmp_path, monkeypatch
 def test_listen_quiet_prints_nothing_to_stdout(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     pair_two(monkeypatch, net, a, b)
-    assert run(a, "send", "hi") == 0
+    assert run(a, "send", "-d", pa.device_id(my_id(b)), "hi") == 0
     net.stop.set()
     capsys.readouterr()
     assert run(b, "listen", "--quiet") == 130
@@ -2548,10 +2592,10 @@ def test_device_names_that_clash_show_the_device_id(net, tmp_path, monkeypatch, 
         assert pa.said(d, idb) == '"PIXEL"'
         assert pa.said(d, p2) == '"Other"'
         del d["peers"][p2]
-        d["peers"]["other-peer-id"] = dict(paired, name="pixel")
+        d["peers"][pa.b64e(bytes(range(1, 31)))] = dict(paired, name="pixel")  # a valid ID: send matches -d against every peer
     net.hooks[("POST", "send")] = lambda *x: net.reply(200, {"r": {idb: "gone"}})
     capsys.readouterr()
-    assert run(a, "send", "hi") == pa.EXIT_SEND
+    assert run(a, "send", "-d", pa.device_id(idb), "hi") == pa.EXIT_SEND
     assert 'Unable to deliver message to "PIXEL" (%s).' % pa.device_id(idb) in capsys.readouterr().err
 
 
@@ -3037,7 +3081,7 @@ def test_reconcile_failure_is_reported(monkeypatch, capsys):
 def test_user_visible_text_says_url_not_link():
     src = open(pa.__file__, encoding="utf-8").read()
     for text in ("Open this URL in a browser and log in:", "Open the URL to get a new code:",
-                 "Send a URL, text, or a file to a paired device", "not as any detected URL or phone number",
+                 "Send a URL, text, or a file to one or more paired devices", "not as any detected URL or phone number",
                  "send URLs, text, and small files to your own"):
         assert text in src
     assert "Open this link" not in src and "Open the link" not in src
@@ -3163,7 +3207,7 @@ def test_send_file_then_listen_files_saves_it(net, tmp_path, monkeypatch, capsys
     data = os.urandom(3000)
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, data)
     capsys.readouterr()
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     out = capsys.readouterr().err
     assert "Sent to 1 of 1 device." in out and 'The file "report.pdf" expires ' in out
     assert len(net.posts) == 1 and int(net.posts[0]["Content-Length"]) == len(data) + 28
@@ -3182,7 +3226,7 @@ def test_send_file_then_listen_files_saves_it(net, tmp_path, monkeypatch, capsys
 
 def test_listen_without_files_prints_name_size_expires_and_a_hint(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, b"x" * 10, "a b.txt")
-    assert run(a, "send", "--file", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "--file", str(src)) == 0
     code, cap = _listen_files(net, b, capsys)
     assert "Type: file\n" in cap.out and "Body: a b.txt\nSize: 10 bytes\nExpires: " in cap.out
     assert "File: not downloaded\n" in cap.out and "--files" not in cap.out
@@ -3192,8 +3236,8 @@ def test_listen_without_files_prints_name_size_expires_and_a_hint(net, tmp_path,
 
 def test_listen_tsv_and_exec_get_the_saved_path(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
-    assert run(a, "send", "-f", str(src)) == 0
-    assert run(a, "send", "plain text") == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "plain text") == 0
     dest = tmp_path / "dl"
     dest.mkdir()
     code, cap = _listen_files(net, b, capsys, "--tsv", "--files", str(dest))
@@ -3206,8 +3250,8 @@ def test_listen_tsv_and_exec_get_the_saved_path(net, tmp_path, monkeypatch, caps
 @pytest.mark.skipif(os.name == "nt", reason="the notify program is a shell script")
 def test_listen_exec_arguments_and_the_saved_name_in_dir(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
-    assert run(a, "send", "-f", str(src)) == 0
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     prog, out, dest = tmp_path / "prog", tmp_path / "out", tmp_path / "dl"
     dest.mkdir()
     prog.write_text('#!/bin/sh\nprintf "%%s|%%s|%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" "$5" "$PUSHARMOR_FILE" >> "%s"\n'
@@ -3221,8 +3265,8 @@ def test_listen_exec_arguments_and_the_saved_name_in_dir(net, tmp_path, monkeypa
 
 def test_listen_files_never_overwrites_and_numbers_the_name(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
-    assert run(a, "send", "-f", str(src)) == 0
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     dest = tmp_path / "dl"
     dest.mkdir()
     (dest / "REPORT.pdf").write_bytes(b"mine")
@@ -3253,7 +3297,7 @@ def test_listen_files_removes_old_temp_files(net, tmp_path, monkeypatch, capsys)
 
 def _one_file_error(net, tmp_path, monkeypatch, capsys, hook=None, data=b"hello, file"):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, data)
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     net.get_hook = hook
     dest = tmp_path / "dl"
     dest.mkdir()
@@ -3267,7 +3311,7 @@ def _one_file_error(net, tmp_path, monkeypatch, capsys, hook=None, data=b"hello,
 
 def test_listen_files_redownloads_once_after_a_sha256_mismatch(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     url = list(net.blobs)[0]
     net.get_hook = lambda u, h: None if len(net.gets) > 1 else (200, {}, b"x" * len(net.blobs[url]))
     dest = tmp_path / "dl"
@@ -3320,7 +3364,7 @@ def test_listen_files_retries_a_server_error_five_times(net, tmp_path, monkeypat
 def test_listen_files_resumes_a_cut_off_download_with_range(net, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pa.time, "sleep", lambda s: None)
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, os.urandom(500))
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     url = list(net.blobs)[0]
     net.get_hook = lambda u, h: None if len(net.gets) > 1 else (200, {}, net.blobs[url][:100])
     dest = tmp_path / "dl"
@@ -3336,7 +3380,7 @@ def test_listen_files_signs_every_get_with_a_fresh_time(net, tmp_path, monkeypat
     real_sleep = pa.time.sleep
     monkeypatch.setattr(pa.time, "sleep", lambda s: None)
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, os.urandom(500))
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     url = list(net.blobs)[0]
 
     def hook(u, h):
@@ -3360,7 +3404,7 @@ def test_listen_files_resyncs_once_after_clock_skew(net, tmp_path, monkeypatch, 
     """A 401 clock skew: one retry with PA-Time from the reply, not counted as a try (4 server errors still pass)."""
     monkeypatch.setattr(pa.time, "sleep", lambda s: None)
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     epoch = int(time.time()) + 3600
     hdrs = {"pa-epoch": str(epoch)}
     net.get_hook = lambda u, h: ((401, hdrs, b'{"error":"clock skew"}') if len(net.gets) == 1
@@ -3396,7 +3440,7 @@ def test_listen_files_storage_full_while_writing(net, tmp_path, monkeypatch, cap
 
 def test_listen_files_does_not_start_an_expired_download(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     monkeypatch.setattr(pa.time, "time", lambda: 4102444800.0)  # 2100
     dest = tmp_path / "dl"
     dest.mkdir()
@@ -3415,7 +3459,7 @@ def test_send_file_uploads_with_one_send_id_on_each_retry(net, tmp_path, monkeyp
             return 502, {}, b""
 
     net.hooks[("POST", "file")] = flaky
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     assert len(tries) == 3 and len({t["PA-Send-ID"] for t in tries}) == 1 and len(net.posts) == 1
     assert len({t["PA-Sig"] for t in tries}) == 3
 
@@ -3427,7 +3471,7 @@ def test_send_file_gives_up_after_two_retries(net, tmp_path, monkeypatch, capsys
     net.hooks[("POST", "file")] = lambda m, p, h, body: calls.append(1) or (503, {}, b"{}")
     sends = net.log.count(("POST", "/v1/send"))
     capsys.readouterr()
-    assert run(a, "send", "-f", str(src)) == pa.EXIT_TEMP
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == pa.EXIT_TEMP
     assert len(calls) == 3 and net.log.count(("POST", "/v1/send")) == sends
     assert capsys.readouterr().err == "error: Unable to send. " + pa.SERVER_DOWN + "\n"
 
@@ -3441,7 +3485,7 @@ def test_send_file_final_upload_errors(status, body, text, net, tmp_path, monkey
     calls = []
     net.hooks[("POST", "file")] = lambda m, p, h, bd: calls.append(1) or (status, {}, json.dumps(body).encode())
     capsys.readouterr()
-    assert run(a, "send", "-f", str(src)) == 1
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 1
     assert len(calls) == 1 and capsys.readouterr().err == "error: Unable to send. " + text + "\n"
 
 
@@ -3453,7 +3497,7 @@ def test_send_file_storage_full(net, tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(pa, "seal_file", full)
     capsys.readouterr()
-    assert run(a, "send", "-f", str(src)) == 1
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 1
     assert capsys.readouterr().err == 'error: Unable to send. Not enough storage to send "report.pdf".\n'
     assert net.posts == []
 
@@ -3464,11 +3508,11 @@ def test_send_file_refuses_bad_paths_and_sizes_before_reading(net, tmp_path, mon
     for argv in (["-f", str(tmp_path / "missing")], ["-f", str(tmp_path)], ["-f", str(src)],
                  ["-f", str(src), "text"], ["-f", str(src), "--text"]):
         capsys.readouterr()
-        assert run(a, "send", *argv) == 2, argv
+        assert run(a, "send", "-d", pa.device_id(idb), *argv) == 2, argv
         assert capsys.readouterr().err.startswith("error: Unable to send. ")
     if os.name != "nt":
         os.mkfifo(str(tmp_path / "fifo"))
-        assert run(a, "send", "-f", str(tmp_path / "fifo")) == 2
+        assert run(a, "send", "-d", pa.device_id(idb), "-f", str(tmp_path / "fifo")) == 2
     assert net.posts == []
 
 
@@ -3476,7 +3520,7 @@ def test_send_file_over_the_size_limit_names_the_file(net, tmp_path, monkeypatch
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
     monkeypatch.setattr(pa, "MAX_FILE", 5)
     capsys.readouterr()
-    assert run(a, "send", "-f", str(src)) == 2
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 2
     assert capsys.readouterr().err == 'error: Unable to send. "report.pdf" is too large to send.\n'
 
 
@@ -3488,7 +3532,7 @@ def test_send_file_blob_temp_is_in_the_system_temp_folder(net, tmp_path, monkeyp
         dirs.append(kw.get("dir"))
         return real(*args, **kw)
     monkeypatch.setattr(pa.tempfile, "TemporaryFile", temp)
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     assert dirs and all(d is None for d in dirs)
 
 
@@ -3497,13 +3541,14 @@ def test_send_file_with_no_device_uploads_nothing(net, tmp_path, monkeypatch, ca
     login(monkeypatch, a)
     src = tmp_path / "x.txt"
     src.write_bytes(b"x")
-    assert run(a, "send", "-f", str(src)) == pa.EXIT_SEND
+    assert run(a, "send", "-d", PH, "-f", str(src)) == 1
+    assert "No device matches" in capsys.readouterr().err
     assert net.posts == []
 
 
 def test_send_file_sanitizes_the_name(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, b"x", "caf\u00e9 menu.txt")
-    assert run(a, "send", "-f", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
     code, cap = _listen_files(net, b, capsys, "--json")
     assert json.loads(cap.out)["body"] == "caf_ menu.txt"
 

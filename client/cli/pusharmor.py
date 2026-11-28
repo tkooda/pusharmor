@@ -1149,7 +1149,7 @@ EXIT_CODES = (
     (EXIT_ERR, "error: a failed request, a damaged or unreadable file, or a failed write on this device"),
     (EXIT_USAGE, "wrong command line, or the command needs a terminal"),
     (EXIT_LOGIN, "not logged in, logged out, or this device was removed"),
-    (EXIT_SEND, "send failed for at least one device, or there is no device to send to"),
+    (EXIT_SEND, "send failed for at least one device"),
     (EXIT_BUG, "an unexpected error in PushArmor; please report it"),
     (EXIT_TEMP, "the relay server is busy or unreachable; try again later"),
     (130, "stopped with Ctrl-C"),
@@ -3717,6 +3717,10 @@ def listen_loop(cx):
 
 
 def cmd_send(cx, args):
+    args.to = [i.strip() for t in args.to or () for i in t.split(",") if i.strip()]
+    if not args.to:
+        raise Fail("No device ID was given. Give one or more with -d, for example -d ID or -d ID1,ID2. "
+                   "Run `pusharmor devices` to see device IDs.", EXIT_USAGE)
     cx.need()
     if args.file is not None:
         if args.message or args.text:
@@ -3757,7 +3761,7 @@ def send_file(cx, args):
         blob, sha = seal_to_temp(f, size, key, name)
     with blob:
         cx.refresh()
-        seal_to_targets(cx, args, None, None)  # no upload when there is no device to send to
+        seal_to_targets(cx, args, None, None)  # no upload when a -d device cannot receive it
         j = upload_file(cx, blob, size + BLOB_OVERHEAD, sha, name)
     url, expires = j.get("url"), j.get("expires")
     if not isinstance(url, str) or not file_url_ok(url) or type(expires) is not int or not 0 <= expires < 2 ** 53:
@@ -3774,23 +3778,18 @@ def send_file(cx, args):
 
 
 def seal_to_targets(cx, args, type_, value):
-    """The sealed message per target device (all sendable, or -d ones). type_ None: only check the targets."""
+    """The sealed message per -d target device. type_ None: only check the targets."""
     with cx.store.state() as d:
-        ready = [pid for pid, p in d["peers"].items() if sendable(p)]
-        targets = ready
-        if args.to:
-            targets = []
-            for t in args.to:
-                pid = match_device(cx, d, t, list(d["peers"]))
-                if pid not in ready:
-                    p = d["peers"][pid]
-                    why = ("unknown" if p["missing"] else "unapproved" if not (
-                        p["pinned"] and p["ruling"] == "approved" and p["approves_me"])
-                        else "logged out" if p["logged_out"] else "not listening")
-                    raise Fail(SEND_WHY[why], EXIT_SEND, "Unable to send to %s." % said(d, pid, p))
-                targets.append(pid)
-        if not targets:
-            raise Fail("No device is paired yet. Run `pusharmor devices` to see your devices.", EXIT_SEND)
+        targets = []
+        for t in args.to:
+            pid = match_device(cx, d, t, list(d["peers"]))
+            p = d["peers"][pid]
+            if not sendable(p):
+                why = ("unknown" if p["missing"] else "unapproved" if not (
+                    p["pinned"] and p["ruling"] == "approved" and p["approves_me"])
+                    else "logged out" if p["logged_out"] else "not listening")
+                raise Fail(SEND_WHY[why], EXIT_SEND, "Unable to send to %s." % said(d, pid, p))
+            targets.append(pid)
         m, names = {}, {}
         for pid in dict.fromkeys(targets):
             p = d["peers"][pid]
@@ -3918,11 +3917,12 @@ COMMANDS = {
                  (("--tsv",), {"action": "store_true", "help": "tab-separated lines"})]),
     "pair": (cmd_pair, "Pair with a device (compare the code, then confirm or reject).",
              [(("id",), {"nargs": "?", "metavar": "ID", "help": "device ID (NNN-NNN-NNN) from pusharmor devices"})]),
-    "send": (cmd_send, "Send a URL, text, or a file to a paired device.",
+    "send": (cmd_send, "Send a URL, text, or a file to one or more paired devices.",
              [(("message",), {"nargs": "*", "metavar": "MESSAGE", "help": "text to send; - or none reads stdin"}),
               (("-f", "--file"), {"metavar": "PATH", "help": "send this file (up to 100 MB)"}),
               (("-d", "--id"), {"dest": "to", "action": "append", "metavar": "ID",
-                                "help": "device ID (NNN-NNN-NNN) from pusharmor devices"}),
+                                "help": "device ID (NNN-NNN-NNN) from pusharmor devices; for several, "
+                                        "use commas: ID1,ID2"}),
               (("--to",), {"dest": "to", "action": "append", "help": argparse.SUPPRESS}),
               (("--text",), {"action": "store_true",
                              "help": "force sending as plain text, not as any detected URL or phone number"})]),
@@ -3952,7 +3952,7 @@ ACTIONS = {"login": "Unable to log in.", "logout": "Unable to log out.", "pair":
 
 # Usage lines that argparse cannot write by itself.
 USAGES = {"devices": "%(prog)s [--json | --tsv]", "pair": "%(prog)s ID",
-          "send": "%(prog)s [--file PATH] [--id ID] [--text] [MESSAGE ...]",
+          "send": "%(prog)s --id ID[,ID...] [--file PATH] [--text] [MESSAGE ...]",
           "listen": "%(prog)s [--json | --tsv | --exec PROG | --quiet] [--files DIR]"}
 
 
