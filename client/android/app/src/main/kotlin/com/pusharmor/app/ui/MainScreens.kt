@@ -432,11 +432,12 @@ internal fun FirstDeviceSteps(modifier: Modifier = Modifier) {
  * Cancel and Save beside it. Done saves, Back cancels; Save with an invalid name says why in a brief message and keeps the field open.
  */
 @Composable
-internal fun NameEditRow(current: String, modifier: Modifier = Modifier, sub: String? = null, taken: (String) -> String? = { null }, onError: (String) -> Unit = {}, onSave: (String) -> Unit) {
+internal fun NameEditRow(current: String, modifier: Modifier = Modifier, sub: String? = null, onCopy: () -> Unit = {}, taken: (String) -> String? = { null }, onError: (String) -> Unit = {}, onSave: (String) -> Unit) {
     val st = rememberSaveable(saver = NameEdit.Saver) { NameEdit() }
     val cs = MaterialTheme.colorScheme
     if (!st.editing) {
-        SettingRow(current, sub, modifier, trailing = { Icon(PaIcons.Edit, null, tint = cs.onSurfaceVariant) }) { st.start(current) }
+        SettingRow(current, sub, modifier, clickLabel = UiText.COPY_DEVICE_ID,
+            trailing = { IconButton(onClick = { st.start(current) }) { Icon(PaIcons.Edit, UiText.EDIT_DEVICE_NAME, tint = cs.onSurfaceVariant) } }, onClick = onCopy)
         return
     }
     val focus = remember { FocusRequester() }
@@ -1563,6 +1564,7 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
     val fileRow = if (file != null) vm.files.rows.collectAsState().value[h.id] else null
     val unread = !h.read && !event
     val results = if (h.direction == "SENT") h.toRow().results else emptyMap()
+    val copyId: (String) -> Unit = { id -> vm.message.value = UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(id))) }
     val who = h.peerId?.let { nameOf(it) } ?: if (h.direction == "SENT") UiText.sentTitle(results, nameOf) else "Unknown sender"
     val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(h.at))
     val body = when (h.type) {
@@ -1603,11 +1605,14 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
                         Text(body, Modifier.weight(1f).padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                         Text(time, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
-                    if (h.peerId != null) Text(who,
+                    if (h.peerId != null) Text(who, if (selecting) Modifier else Modifier.combinedClickable(onClickLabel = UiText.COPY_DEVICE_ID, onLongClick = onSelect) { h.peerId?.let(copyId) },
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        KeepIdText(who, MaterialTheme.typography.bodyMedium.copy(fontWeight = weight, color = cs.onSurfaceVariant), Modifier.weight(1f))
+                        // A single device (sender, or the one recipient) copies its ID; "Sent to N devices" names none.
+                        val whoId = h.peerId ?: results.keys.singleOrNull()
+                        KeepIdText(who, MaterialTheme.typography.bodyMedium.copy(fontWeight = weight, color = cs.onSurfaceVariant),
+                            Modifier.weight(1f).then(if (whoId != null && !selecting) Modifier.combinedClickable(onClickLabel = UiText.COPY_DEVICE_ID, onLongClick = onSelect) { copyId(whoId) } else Modifier))
                         Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                     // A delete still pending on other devices: the text struck through, and where it is left.
@@ -1631,7 +1636,7 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
             }
         }
         // A send to 2 or more devices: the Recipients line just above the actions; it starts closed each time the row opens.
-        if (expanded && !selecting && results.size > 1) Recipients(results, nameOf)
+        if (expanded && !selecting && results.size > 1) Recipients(results, nameOf, copyId)
         if (expanded && !selecting && fileRow?.status == com.pusharmor.app.files.FileUi.Status.Ready) FileActions(vm, fileRow)
         val hc = h.content
         if (expanded && !selecting && hc != null && !unknown && file == null) {
@@ -1669,7 +1674,7 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
  * per line, each with "Sent" or "Failed". A tap on it toggles only the list; the list goes when the row closes.
  */
 @Composable
-private fun Recipients(results: Map<String, String>, nameOf: (String) -> String) {
+private fun Recipients(results: Map<String, String>, nameOf: (String) -> String, copyId: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium
@@ -1679,7 +1684,7 @@ private fun Recipients(results: Map<String, String>, nameOf: (String) -> String)
             Text(RECIPIENTS, style = style, color = cs.onSurfaceVariant)
             Icon(if (open) PaIcons.ExpandLess else PaIcons.ExpandMore, null, Modifier.padding(start = 4.dp).size(20.dp), tint = cs.onSurfaceVariant)
         }
-        if (open) for ((id, word) in results) Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (open) for ((id, word) in results) Row(Modifier.fillMaxWidth().clickable(onClickLabel = UiText.COPY_DEVICE_ID) { copyId(id) }.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             KeepIdText(nameOf(id), style.copy(color = cs.onSurface), Modifier.weight(1f))
             Text(recipientStatus(word), Modifier.padding(start = 8.dp), style = style, color = cs.onSurfaceVariant)
         }
@@ -1784,8 +1789,8 @@ internal fun MessageAction(text: String, icon: ImageVector, onClick: () -> Unit)
 /** A plain settings row (no icon tile); [onClick] null makes it static text. */
 @Composable
 internal fun SettingRow(title: String, sub: String? = null, modifier: Modifier, color: Color = Color.Unspecified, value: String? = null,
-                       valueColor: Color? = null, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)?) {
-    Row(modifier.heightIn(min = 56.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                       valueColor: Color? = null, trailing: (@Composable () -> Unit)? = null, clickLabel: String? = null, onClick: (() -> Unit)?) {
+    Row(modifier.heightIn(min = 56.dp).then(if (onClick != null) Modifier.clickable(onClickLabel = clickLabel, onClick = onClick) else Modifier)
         .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = color)
@@ -1833,6 +1838,7 @@ fun SettingsScreen(vm: AppViewModel, onDeleteAccount: () -> Unit, onSignedOut: (
                 SectionHeader("Device name")
                 GroupedList(listOf<@Composable (Modifier) -> Unit> { m ->
                     NameEditRow(me?.name?.let(DeviceName::display) ?: "", m, me?.let { "Device ID: ${UiText.shortDeviceId(it.id)}" },
+                        onCopy = { me?.let { vm.message.value = UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(it.id))) } },
                         taken = { UiText.nameTaken(it, others(vm.peers.value, me?.id)) }, onError = { vm.message.value = it }) { vm.rename(it) }
                 })
             }

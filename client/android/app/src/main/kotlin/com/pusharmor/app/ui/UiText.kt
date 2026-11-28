@@ -32,6 +32,12 @@ object UiText {
     /** Brief text after a copy, on every Android version (13 and later also show their own clipboard preview). */
     fun copyResult(ok: Boolean): String = if (ok) COPIED else com.pusharmor.net.ErrorText.text(UNABLE_COPY, COPY_BY_HAND)
 
+    /** Tap on a device's name or ID (Settings, History): copies its ID; same failure text as [copyResult]. */
+    const val DEVICE_ID_COPIED = "Device ID copied"
+    const val COPY_DEVICE_ID = "Copy device ID"
+    const val EDIT_DEVICE_NAME = "Edit device name"
+    fun deviceIdCopyResult(ok: Boolean): String = if (ok) DEVICE_ID_COPIED else copyResult(false)
+
     /** Save and copy of a named file: the toast names it, cut in the middle as [cutFile] does. */
     fun saved(name: String) = "Saved \"${cutFile(name)}\""
     fun unableSave(name: String) = "Unable to save \"${cutFile(name)}\""

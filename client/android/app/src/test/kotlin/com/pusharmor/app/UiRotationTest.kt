@@ -62,8 +62,8 @@ class UiRotationTest {
     @Test fun renameTypedTextSurvivesRotation() {
         UiHostActivity.content = { NameEditRow("Phone") {} }
         val c = Robolectric.buildActivity(UiHostActivity::class.java).setup(); host = c.get(); idle()
-        // The pencil row starts the in-place edit; a rotation keeps it open.
-        own().first { it.config.getOrNull(SemanticsActions.OnClick) != null }.config[SemanticsActions.OnClick].action?.invoke()
+        // The pencil button starts the in-place edit; a rotation keeps it open.
+        own().last { n -> n.config.getOrNull(SemanticsActions.OnClick) != null && flat(n).any { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Edit device name") == true } }.config[SemanticsActions.OnClick].action?.invoke()
         c.recreate(); host = c.get(); idle()
         ownField().config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Kitchen")); idle()
         c.recreate(); host = c.get(); idle()

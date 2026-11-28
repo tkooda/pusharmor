@@ -480,7 +480,8 @@ class AppLogicTest {
         val rowAt = main.indexOf("private fun HistoryRow(")
         val row = main.substring(rowAt, main.indexOf("\n}\n", rowAt))
         assertFalse(row.contains("onPeer"))
-        assertFalse(row.contains("clickable("))  // only the tile itself reacts, via combinedClickable
+        // Only the tile (combinedClickable) and the device name copy its ID; nothing else reacts.
+        assertEquals(Regex("[cC]lickable\\(").findAll(row).count() - 1, Regex("[cC]lickable\\(onClickLabel = UiText.COPY_DEVICE_ID,").findAll(row).count())
         assertFalse(source("ui/MainActivity.kt").contains("HistoryScreen(vm, onPair = pair, onSend = { tab(\"send\") }) {"))
     }
 
