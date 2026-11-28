@@ -316,6 +316,8 @@ test("copy: device limit rows read as sentences; desktop says Click; status line
   assert.deepEqual(limitLines({ id, platform: "android", created, approves: 3, approved_by: 1, reachable: true, logged_out: false }), [...head, "Trusts 3 devices. Trusted by 1."]);
   assert.deepEqual(limitLines({ id, platform: "ios", created, approves: 0, approved_by: 0, reachable: false, logged_out: true }), [...head, "Trusts 0 devices. Trusted by 0.", "Unreachable. Logged out."]);
   assert.deepEqual(limitLines({ id, platform: "android", created, approves: 1, approved_by: 2, reachable: false, logged_out: false }), [...head, "Trusts 1 device. Trusted by 2.", "Unreachable."]);
+  assert.deepEqual(limitLines({ id, platform: "android", created, approves: 3, approved_by: 1, pairs: 2, reachable: true, logged_out: false }), [...head, "Paired with 2 devices"]);
+  assert.deepEqual(limitLines({ id, platform: "android", created, approves: 3, approved_by: 1, pairs: 0, reachable: true, logged_out: false }), [...head, "Not paired"]);
   assert.deepEqual(limitLines({ id: "x", platform: "android", created, approves: 2, approved_by: 0, reachable: true, logged_out: true }), ["Added: 2026-10-02", "Trusts 2 devices. Trusted by 0.", "Logged out."]);
   const { T } = await import("../src/core/texts.ts");
   for (const [k, v] of Object.entries(T)) {
@@ -339,6 +341,9 @@ test("Device limit: rows sort by fewest pairings, then oldest added", async () =
   const p = (id: string, approves: number, approved_by: number, created: number) => ({ id, platform: "android", created, approves, approved_by, reachable: true, logged_out: false });
   const sorted = sortLimitPeers([p("a", 2, 1, 100), p("b", 0, 1, 300), p("c", 1, 0, 200), p("d", 0, 0, 400), p("e", 3, 0, 50)]);
   assert.deepEqual(sorted.map((x) => x.id), ["d", "c", "b", "e", "a"]);
+  const q = (id: string, pairs: number, created: number) => ({ ...p(id, 9, 9, created), pairs });
+  const byPairs = sortLimitPeers([q("a", 2, 100), q("b", 0, 300), q("c", 1, 200), q("d", 0, 250), q("e", 1, 50)]);
+  assert.deepEqual(byPairs.map((x) => x.id), ["d", "b", "e", "c", "a"]);
 });
 
 test("Send: no cut offer; a text over 2000 bytes only greys out Send", async () => {

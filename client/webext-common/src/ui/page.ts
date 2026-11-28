@@ -506,6 +506,7 @@ interface LimitPeer {
   created: number;
   approves: number;
   approved_by: number;
+  pairs?: number;
   reachable: boolean;
   logged_out: boolean;
 }
@@ -522,14 +523,15 @@ export function limitLines(p: LimitPeer): string[] {
   return [
     ...(raw && raw.length === ID_LEN ? ["ID: " + deviceId(raw)] : []),
     "Added: " + addedDate(p.created * 1000),
-    "Trusts " + devices(p.approves) + ". Trusted by " + p.approved_by + ".",
+    typeof p.pairs === "number" ? pairsText(p.pairs) : "Trusts " + devices(p.approves) + ". Trusted by " + p.approved_by + ".",
     ...(off ? [off] : []),
   ];
 }
 
-/** Device limit order: fewest pairings (trusts + trusted by) first, then oldest added first. */
+/** Device limit order: fewest pairs first, then oldest added first. An older Worker sends no pairs: trusts + trusted by stands in. */
 export function sortLimitPeers(peers: LimitPeer[]): LimitPeer[] {
-  return [...peers].sort((a, b) => a.approves + a.approved_by - (b.approves + b.approved_by) || a.created - b.created);
+  const key = peers.every((p) => typeof p.pairs === "number") ? (p: LimitPeer) => p.pairs as number : (p: LimitPeer) => p.approves + p.approved_by;
+  return [...peers].sort((a, b) => key(a) - key(b) || a.created - b.created);
 }
 
 /** The login result card; focus goes to its heading (the old controls are gone: read the result). */
