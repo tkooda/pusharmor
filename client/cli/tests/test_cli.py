@@ -1189,6 +1189,38 @@ def test_device_list_json_and_tsv(net, tmp_path, monkeypatch, capsys):
     assert pa.tsv_field("a\tb\\c\x01") == "a\\tb\\\\c\\u0001"
 
 
+def test_device_list_sorts_by_status_then_date_platform_and_id(net, tmp_path, monkeypatch, capsys):
+    me = login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa.Ctx, "refresh", lambda self: None)
+    monkeypatch.setattr(pa, "drain_cache", lambda cx: None)
+    day0, day1 = 1700000000, 1700000000 + 86400 * 3
+    ids = {k: pa.b64e(bytes(9) + bytes([i + 1] * 5) + bytes(16)) for i, k in enumerate(
+        ["paired_b", "not_paired_y", "wants", "paired_a", "rejected", "pairing", "not_paired_x"])}
+    with pa.Store(str(tmp_path)).state() as d:
+        def peer(k, created, platform, **kw):
+            p = d["peers"][ids[k]] = dict(pa.new_peer({"sign_pub": "", "enc_pub": ""}), created=created,
+                                          platform=platform, **kw)
+            return p
+        paired = {"pinned": True, "ruling": "approved", "approves_me": True}
+        peer("paired_b", day1, "chrome", **paired)
+        peer("not_paired_y", day0, "ios")
+        peer("wants", day1, "android")
+        d["pairs"][ids["wants"]] = pa.new_entry("X", "prompted", b"r" * 32, b"c" * 32)
+        peer("paired_a", day1, "android", **paired)
+        peer("rejected", day0, "cli", ruling="denied")
+        peer("pairing", day1, "ios")
+        d["pairs"][ids["pairing"]] = pa.new_entry("N", "committed", b"r" * 32, b"c" * 32)
+        peer("not_paired_x", day0, "ios")
+    capsys.readouterr()
+    assert run(tmp_path, "devices", "--tsv") == 0
+    rows = [x.split("\t") for x in capsys.readouterr().out.splitlines()]
+    want = ["wants", "pairing", "paired_a", "paired_b"] + sorted(["not_paired_x", "not_paired_y"],
+                                                                  key=lambda k: pa.device_id(ids[k])) + ["rejected"]
+    assert [r[0] for r in rows] == [pa.device_id(me)] + [pa.device_id(ids[k]) for k in want]
+    assert [r[3] for r in rows] == ["this_device", "wants_to_pair", "pairing", "paired", "paired", "not_paired",
+                                    "not_paired", "rejected"]
+
+
 def test_device_list_shows_a_device_that_wants_to_pair(net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     ida, idb = login(monkeypatch, a), login(monkeypatch, b)

@@ -110,6 +110,9 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
   says to run `pusharmor pair` when a device wants to pair.
 - `pusharmor devices` never asks a question and never reads stdin, so scripts can run it.
   On a logged-out device, the error says to run `pusharmor login`.
+- `pusharmor devices` lists this device first, then the devices that want to pair or are
+  pairing, then paired, not paired, and rejected ones. Within each, the oldest comes first,
+  then by platform and ID.
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:

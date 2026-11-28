@@ -3471,6 +3471,9 @@ def resolve_peer(cx, text, with_self=False, pick=False):
         return match_device(cx, d, text, list(d["peers"]) + ([cx.me] if with_self else []), pick)
 
 
+# devices: the order of the rows by status, after this device
+STATUS_ORDER = {"wants_to_pair": 0, "compare_code": 1, "awaiting_confirmation": 2, "pairing": 3, "paired": 4,
+                "logged_out": 4, "not_listening": 4, "not_paired": 5, "rejected": 6}
 # devices: status code (--json, --tsv) -> words in the table; compare_code adds the pairing code
 STATUS_TEXT = {"this_device": "this device", "paired": "paired", "logged_out": "paired, logged out",
                "not_listening": "paired, not listening", "compare_code": "compare code:",
@@ -3536,16 +3539,17 @@ def pair_list(cx, fmt="table"):
     with cx.store.state(write=False) as d:
         # id, added, platform key, status code, pairing code, name (None: unknown)
         rows = [(device_id(cx.me), local_date(d.get("created", 0)), "cli", "this_device", "", name_display(d["name"]))]
-        rejected = []
-        for pid, p in sorted(d["peers"].items(), key=lambda kv: kv[1]["created"]):
+        others = []
+        for pid, p in d["peers"].items():
             row = (device_id(pid), local_date(p["created"]), p["platform"])
             name = name_display(p["name"]) if p["name"] else None
             if p["ruling"] == "denied" and pid not in d["pairs"]:
                 # rejected: listed last until it asks again or pair ID is run
-                rejected.append(row + ("rejected", "", name))
+                others.append(row + ("rejected", "", name))
                 continue
-            rows.append(row + peer_status(p, d["pairs"].get(pid)) + (name,))
-        rows += rejected
+            others.append(row + peer_status(p, d["pairs"].get(pid)) + (name,))
+        # this device first, then pairing, paired, not paired, and rejected; then oldest first, platform, ID
+        rows += sorted(others, key=lambda r: (STATUS_ORDER[r[3]], r[1], platform_label(r[2]), r[0]))
     if fmt == "json":
         for r in rows:
             print(json.dumps(dict({"id": r[0], "added": r[1], "platform": r[2], "status": r[3]},
