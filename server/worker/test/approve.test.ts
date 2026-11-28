@@ -123,7 +123,7 @@ describe("POST /approve/$X", () => {
 });
 
 describe("POST /deny/$X", () => {
-  it("deny after approve passes (own key); two denies -> 429; deny clears pending, sets deny", async () => {
+  it("deny after approve passes (own key); a sixth deny in a minute -> 429; deny clears pending, sets deny", async () => {
     const [a, b] = await pairOf();
     await call("POST", "/v1/approve/" + b.id, { c: message(1024), name: message(200) }, { peer: a });
     let r = await call("POST", "/v1/deny/" + b.id, { c: message(512) }, { peer: a });
@@ -133,6 +133,7 @@ describe("POST /deny/$X", () => {
     expect(j(ar.deny)).toEqual({ [b.id]: 1 });
     expect(j(ar.pending)).toEqual({});
     expect(j(ar.allow)).toEqual({});
+    for (let i = 0; i < 4; i++) expect((await call("POST", "/v1/deny/" + b.id, { c: message(512) }, { peer: a })).status).toBe(200);
     r = await call("POST", "/v1/deny/" + b.id, { c: message(512) }, { peer: a });
     expect(r.status).toBe(429);
     expect(r.res.headers.get("Retry-After")).toBe("60");
@@ -173,6 +174,7 @@ describe("withdraw", () => {
     expect(j(ar.pending)).toEqual({});
     expect(j(ar.deny)).toEqual({});
     expect(vendorRequests().length).toBe(before);
+    for (let i = 0; i < 4; i++) expect((await call("POST", "/v1/deny/" + b.id, { withdraw: 1 }, { peer: a })).status).toBe(200);
     r = await call("POST", "/v1/deny/" + b.id, { withdraw: 1 }, { peer: a });
     expect(r.status).toBe(429);
   });

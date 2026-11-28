@@ -308,7 +308,7 @@ describe("POST /pair/$X (6.7a)", () => {
     expect(vendorRequests("api.push.apple.com")[0].headers["apns-collapse-id"]).toBe(await pairKey(n.id, x.id));
   });
 
-  it("validation and results; same key twice -> 429, other kind passes; nothing written", async () => {
+  it("validation and results; a sixth message of one kind -> 429, other kind passes; nothing written", async () => {
     const email = randomEmail();
     const n = await newPeer(email);
     const x = await newPeer(email);
@@ -319,6 +319,7 @@ describe("POST /pair/$X (6.7a)", () => {
     expect((await call("POST", "/v1/pair/" + n.id, { k: "commit", c }, { peer: n })).status).toBe(400);
     const before = JSON.stringify([await row(n.id), await row(x.id)]);
     expect((await call("POST", "/v1/pair/" + x.id, { k: "commit", c }, { peer: n })).body).toEqual({ r: "sent" });
+    for (let i = 0; i < 4; i++) expect((await call("POST", "/v1/pair/" + x.id, { k: "commit", c }, { peer: n })).status).toBe(200);
     expect((await call("POST", "/v1/pair/" + x.id, { k: "commit", c }, { peer: n })).status).toBe(429);
     expect((await call("POST", "/v1/pair/" + x.id, { k: "open", c }, { peer: n })).status).toBe(200);
     expect(JSON.stringify([await row(n.id), await row(x.id)])).toBe(before);
