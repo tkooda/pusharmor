@@ -41,6 +41,8 @@ data class ListedPeer(
     val nameForMe: String?,
     /** "listening" of a "cli" entry; absent for other platforms (true). */
     val listening: Boolean = true,
+    /** Number of devices this one is paired with; absent (null) from an older relay server in the device limit reply. */
+    val pairs: Int? = null,
 )
 
 /**

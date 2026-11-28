@@ -208,14 +208,17 @@ object UiText {
     }
 
     /** Device-limit row: "Trusts 3 devices. Trusted by 1." then "Unreachable." and "Logged out." on their own line when they apply. */
-    fun limitRow(approves: Int, approvedBy: Int, reachable: Boolean, loggedOut: Boolean): String {
+    fun limitRow(approves: Int, approvedBy: Int, reachable: Boolean, loggedOut: Boolean, pairs: Int? = null): String {
         val off = listOfNotNull(if (!reachable) "Unreachable." else null, if (loggedOut) "Logged out." else null).joinToString(" ")
+        if (pairs != null) return pairsText(pairs) + (if (off.isEmpty()) "" else "\n$off")
         return "Trusts $approves ${if (approves == 1) "device" else "devices"}. Trusted by $approvedBy." + (if (off.isEmpty()) "" else "\n$off")
     }
 
-    /** Device-limit order: fewest pairings (trusts + trusted by) first, then oldest added first. */
-    fun limitOrder(peers: List<com.pusharmor.protocol.engine.ListedPeer>): List<com.pusharmor.protocol.engine.ListedPeer> =
-        peers.sortedWith(compareBy({ it.approves + it.approvedBy }, { it.created }))
+    /** Device-limit order: fewest pairs first, then oldest added first. An older relay server sends no pairs: use trusts + trusted by. */
+    fun limitOrder(peers: List<com.pusharmor.protocol.engine.ListedPeer>): List<com.pusharmor.protocol.engine.ListedPeer> {
+        val all = peers.all { it.pairs != null }
+        return peers.sortedWith(compareBy({ if (all) it.pairs!! else it.approves + it.approvedBy }, { it.created }))
+    }
 
     /** "(39 / 2000)"; over the cap "Too long (N / 2000)". */
     fun counter(bytes: Int): String =

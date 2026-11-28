@@ -338,6 +338,18 @@ class UiTextTest {
         assertEquals(listOf("d", "c", "b", "e", "a"), sorted.map { it.id })
     }
 
+    @Test fun limitOrderByPairsWithFallback() {
+        fun p(id: String, pairs: Int?, approves: Int, created: Long) = com.pusharmor.protocol.engine.ListedPeer(
+            id = id, signPub = "", encPub = "", platform = "android", created = created, loggedOut = false, approves = approves,
+            approvedBy = 0, approvesMe = false, deniesMe = false, reachable = true, nameForMe = null, pairs = pairs)
+        val withPairs = UiText.limitOrder(listOf(p("a", 2, 0, 100), p("b", 0, 5, 300), p("c", 0, 0, 200), p("d", 1, 9, 50)))
+        assertEquals(listOf("c", "b", "d", "a"), withPairs.map { it.id })
+        val old = UiText.limitOrder(listOf(p("a", null, 2, 100), p("b", null, 0, 300), p("c", null, 0, 200)))
+        assertEquals(listOf("c", "b", "a"), old.map { it.id })
+        assertEquals("Paired with 2 devices\nLogged out.", UiText.limitRow(7, 7, true, true, 2))
+        assertEquals("Trusts 1 device. Trusted by 0.", UiText.limitRow(1, 0, true, false, null))
+    }
+
     @Test fun newDeviceTexts() {
         assertEquals("New Firefox device", UiText.peerLabel(null, "firefox"))
         assertEquals("New CLI device", UiText.peerLabel(null, "cli"))

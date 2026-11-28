@@ -409,7 +409,7 @@ fun TurnstileView(onNoApp: (String) -> Unit, playStore: Boolean = true, onFail: 
     }, onRelease = { (it as? WebView)?.destroy() })
 }
 
-/** Peer limit picker on 409: platform, created, approves, approved_by; nothing pre-ticked. */
+/** Peer limit picker on 409: platform, created, pairs; nothing pre-ticked. */
 @Composable
 fun LimitScreen(vm: AppViewModel, onDone: () -> Unit) {
     val limit by vm.limit.collectAsState()
@@ -434,7 +434,7 @@ fun LimitScreen(vm: AppViewModel, onDone: () -> Unit) {
                         Column {
                             Text("ID: ${UiText.shortDeviceId(p.id)}")
                             UiText.addedLine(p.created)?.let { AddedLine(it) }
-                            Text(UiText.limitRow(p.approves, p.approvedBy, p.reachable, p.loggedOut))
+                            Text(UiText.limitRow(p.approves, p.approvedBy, p.reachable, p.loggedOut, p.pairs))
                         }
                     },
                 )
