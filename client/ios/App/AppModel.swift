@@ -32,6 +32,8 @@ final class AppModel: ObservableObject {
         let reachable: Bool
         let loggedOut: Bool
         let oldInstall: Bool
+        /// How many devices it is paired with; nil from a Worker that does not send it.
+        var pairs: Int? = nil
     }
 
     @Published var phase: Phase = .loading
@@ -747,9 +749,11 @@ final class AppModel: ObservableObject {
                 guard let id = e["id"]?.stringValue else { return nil }
                 func int(_ k: String) -> Int { if case .number(let s)? = e[k] { return Int(s) ?? 0 }; return 0 }
                 func bool(_ k: String) -> Bool { if case .bool(let b)? = e[k] { return b }; return false }
+                var pairs: Int? = nil
+                if case .number(let s)? = e["pairs"] { pairs = Int(s) }
                 return LimitEntry(id: id, platform: e["platform"]?.stringValue ?? "", created: Int64(int("created")),
                                   approves: int("approves"), approvedBy: int("approved_by"), reachable: bool("reachable"),
-                                  loggedOut: bool("logged_out"), oldInstall: id == old)
+                                  loggedOut: bool("logged_out"), oldInstall: id == old, pairs: pairs)
             })
             phase = .limitPicker
         case .idCollision:
@@ -767,10 +771,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Device limit order: fewest pairings (trusts + trusted by) first, then oldest added first.
+    /// Device limit order: fewest pairs first, then oldest added first. When a row has no
+    /// pairs count (an older Worker), fewest pairings (trusts + trusted by) first instead.
     static func limitOrder(_ list: [LimitEntry]) -> [LimitEntry] {
-        list.sorted { a, b in
-            let pa = a.approves + a.approvedBy, pb = b.approves + b.approvedBy
+        let counted = list.allSatisfy { $0.pairs != nil }
+        return list.sorted { a, b in
+            let pa = counted ? a.pairs! : a.approves + a.approvedBy
+            let pb = counted ? b.pairs! : b.approves + b.approvedBy
             return pa != pb ? pa < pb : a.created < b.created
         }
     }

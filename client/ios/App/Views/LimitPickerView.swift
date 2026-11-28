@@ -21,7 +21,7 @@ struct LimitPickerView: View {
                                 }
                                 Text("Added: " + PeerLabel.addedDate(e.created))
                                     .font(.caption2).foregroundStyle(.secondary)
-                                Text(S.trusts(e.approves, trustedBy: e.approvedBy))
+                                Text(e.pairs.map(S.pairs) ?? S.trusts(e.approves, trustedBy: e.approvedBy))
                                     .font(.caption).foregroundColor(.secondaryText)
                                 if !e.reachable {
                                     Text(S.unreachable).font(.caption).foregroundColor(.warningText)
