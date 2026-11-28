@@ -65,3 +65,11 @@ def test_version_flag_prints_version(capsys):
         pa.main(["--version"])
     assert e.value.code == 0
     assert capsys.readouterr().out == "pusharmor " + pa.VERSION + "\n"
+
+
+def test_short_v_flag_prints_version_too(capsys):
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        pa.main(["-v"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out == "pusharmor " + pa.VERSION + "\n"

@@ -3980,7 +3980,8 @@ def build_parser():
     p = Parser(prog="pusharmor", description="PushArmor: send URLs, text, and small files to your own "
                                 "devices, end-to-end encrypted. See https://pusharmor.com",
                                 epilog="exit codes:\n" + "\n".join("  %-3d %s" % c for c in EXIT_CODES))
-    p.add_argument("--version", action="version", version="pusharmor " + VERSION, help="show the version")
+    p.add_argument("--version", action="version", version="pusharmor " + VERSION, help="show the version (or -v)")
+    p.add_argument("-v", action="version", version="pusharmor " + VERSION, help=argparse.SUPPRESS)  # keeps the help column
     p.add_argument("--config", metavar="DIR", help="config dir (default: %%PUSHARMOR_CONFIG%%, else "
                    "%%APPDATA%%\\PushArmor)" if windows() else "config dir (default: $PUSHARMOR_CONFIG, else "
                    "$XDG_CONFIG_HOME/pusharmor, else ~/.config/pusharmor)")

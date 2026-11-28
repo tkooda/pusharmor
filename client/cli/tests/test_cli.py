@@ -145,7 +145,7 @@ def test_help_command_and_no_arguments_print_the_same_as_help_option(capsys, mon
     help_text = capsys.readouterr().out
     assert help_text.startswith("usage: pusharmor [--version] [--config DIR] COMMAND ...\n")
     assert help_text.index("--version") < help_text.index("--config DIR  ")
-    assert "show the version\n" in help_text and "and exit" not in help_text
+    assert "  --version     show the version (or -v)\n" in help_text and "and exit" not in help_text
     words = [l.split()[0] for l in help_text.split("  COMMAND\n")[1].split("\n\n")[0].splitlines()]
     assert words == ["login", "logout", "devices", "pair", "send", "listen", "rename", "delete", "help"]
     for argv in (["help"], []):
