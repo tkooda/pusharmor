@@ -30,9 +30,9 @@ object Work {
     private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
     /** Unique "pair-send-$peer"; taps and the Peers-open re-enqueue use REPLACE. */
-    fun pairSend(context: Context, peerId: String, replace: Boolean, delayMs: Long = 0) {
+    fun pairSend(context: Context, peerId: String, replace: Boolean, delayMs: Long = 0, since: Long = 0) {
         val b = OneTimeWorkRequestBuilder<PairSendWorker>().setConstraints(net)
-            .setInputData(workDataOf("peer" to peerId))
+            .setInputData(if (since > 0) workDataOf("peer" to peerId, "since" to since) else workDataOf("peer" to peerId))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
         if (delayMs > 0) b.setInitialDelay(delayMs, TimeUnit.MILLISECONDS) else b.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         WorkManager.getInstance(context).enqueueUniqueWork("pair-send-$peerId", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, b.build())
@@ -98,7 +98,7 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         if (g.identity() == null) return Result.success()
         val engine = g.pairing()
         val now = System.currentTimeMillis()
-        return when (engine.sendPending(peer, now)) {
+        return when (engine.sendPending(peer, now, inputData.getLong("since", 0))) {
             PairingEngine.SendStep.DONE -> Result.success()
             PairingEngine.SendStep.RETRY -> {
                 val row = g.store.pairing(peer)
@@ -107,11 +107,11 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             PairingEngine.SendStep.WAIT_UNTIL -> {
                 // never sooner than retry_after: the floor is the stored not-before
                 val nb = g.store.pairing(peer)?.notBefore ?: now
-                Work.pairSend(applicationContext, peer, replace = true, delayMs = (nb - now).coerceAtLeast(1000))
+                Work.pairSend(applicationContext, peer, replace = true, delayMs = (nb - now).coerceAtLeast(1000), since = engine.resendSince)
                 Result.success()
             }
             PairingEngine.SendStep.RESEND -> {
-                Work.pairSend(applicationContext, peer, replace = true, delayMs = engine.resendDelayMs)
+                Work.pairSend(applicationContext, peer, replace = true, delayMs = engine.resendDelayMs, since = engine.resendSince)
                 Result.success()
             }
             PairingEngine.SendStep.STOP -> { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError); Result.success() }

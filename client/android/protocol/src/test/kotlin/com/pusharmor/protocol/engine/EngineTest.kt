@@ -177,6 +177,46 @@ class EngineTest {
         assertEquals("sent", done.lastResult)
     }
 
+    /** Automatic resends of a not-sent reply stop an hour after the first failure; app open or a tap sends it again. */
+    @Test fun replyResendStopsAfterAnHour() {
+        assertEquals(PairStart.STARTED, n.pairing.tapPair(x.id, t0))
+        n.runPairSends(t0)
+        x.deliver(t0)
+        x.store.putPairing(x.pairing.promptOnFailure(x.store.pairing(n.id)!!)) // the [Reply] row
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0))
+        val since = x.pairing.resendSince
+        assertTrue(since > 0)
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 30 * 60_000, since))
+        assertEquals(since, x.pairing.resendSince)
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.DONE, x.pairing.sendPending(n.id, since + PairingEngine.REPLY_RETRY_FOR_MS, since))
+        val kept = x.store.pairing(n.id)!!
+        assertTrue(kept.pendingMessage != null)
+        assertEquals("failed", kept.lastResult)
+        x.rateLimitNext = 1 // a server wait after the hour does not re-arm either
+        assertEquals(PairingEngine.SendStep.DONE, x.pairing.sendPending(n.id, since + PairingEngine.REPLY_RETRY_FOR_MS + 1, since))
+        assertTrue(x.store.pairing(n.id)!!.pendingMessage != null)
+        val open = x.store.pairing(n.id)!!.notBefore // app open / tap: a new chain (since 0)
+        assertEquals(PairingEngine.SendStep.DONE, x.pairing.sendPending(n.id, open))
+        val done = x.store.pairing(n.id)!!
+        assertEquals(PairState.REPLIED, done.state)
+        assertEquals(null, done.pendingMessage)
+        assertEquals("sent", done.lastResult)
+    }
+
+    /** A server wait on a reply inside the hour still re-arms the send. */
+    @Test fun replyRateLimitInsideHourWaits() {
+        assertEquals(PairStart.STARTED, n.pairing.tapPair(x.id, t0))
+        n.runPairSends(t0)
+        x.deliver(t0)
+        x.store.putPairing(x.pairing.promptOnFailure(x.store.pairing(n.id)!!))
+        x.rateLimitNext = 1
+        assertEquals(PairingEngine.SendStep.WAIT_UNTIL, x.pairing.sendPending(n.id, t0))
+        assertEquals(t0, x.pairing.resendSince)
+    }
+
     @Test fun pairSendClockSkewIsRetriedNotPermanent() {
         assertEquals(PairStart.STARTED, n.pairing.tapPair(x.id, t0))
         n.skewNext = 1

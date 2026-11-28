@@ -40,6 +40,8 @@ class PairingEngine(
         /** Row note after a pairing failed on an unreadable name; the app shows its own text for it. */
         const val NAME_UNREADABLE = "name unreadable"
         const val SEND_AGAIN_MS = 60_000L
+        /** Automatic resends of a reply the relay did not send stop this long after the first failure; app open or a tap sends again. */
+        const val REPLY_RETRY_FOR_MS = 3_600_000L
         /** Time the other device has to answer a commit or a reply before the row shows the no-reply error. */
         const val NO_REPLY_MS = 120_000L
 
@@ -377,20 +379,26 @@ class PairingEngine(
     var resendDelayMs = 0L
         private set
 
+    /** [RESEND] / [WAIT_UNTIL]: the first failure the worker passes on to the next run (0: none). */
+    var resendSince = 0L
+        private set
+
     /** The failed reply of the last [sendPending] call (null after a success); the worker shows it when it gives up. */
     var lastError: ApiResult<*>? = null
         private set
 
     /**
      * The "pair-send-$peer" work: POST /pair/$peer with the pending message. Returns what the
-     * worker should do next; [WAIT_UNTIL] uses the row's notBefore.
+     * worker should do next; [WAIT_UNTIL] uses the row's notBefore. [since]: the first failure
+     * of this automatic chain (0: unknown); an X reply stops resending [REPLY_RETRY_FOR_MS] after it.
      */
-    fun sendPending(peerId: String, now: Long): SendStep {
+    fun sendPending(peerId: String, now: Long, since: Long = 0): SendStep {
+        resendSince = 0
         val row = store.pairing(peerId) ?: return SendStep.DONE
         if (Countdown.expired(row.startedAt, now)) return SendStep.STOP
         val msg = row.pendingMessage ?: return SendStep.DONE
         val kind = row.pendingKind ?: return SendStep.DONE
-        if (now < row.notBefore) return SendStep.WAIT_UNTIL
+        if (now < row.notBefore) { resendSince = since; return SendStep.WAIT_UNTIL }
         val r = api.pair(peerId, kind.wire, msg)
         lastError = if (r is ApiResult.Ok) null else r
         return store.tx {
@@ -401,8 +409,11 @@ class PairingEngine(
                     val replyNotSent = kind == PairKind.REPLY && r.value != "sent" && sent && cur.role == PairRole.X && cur.authorized
                     if (replyNotSent) { // kept and sent again by itself: 15 s, then twice the last wait, up to 300 s
                         val again = cur.lastResult != null && cur.lastResult != "sent" && cur.lastSendAt > 0 && cur.lastSendAt >= (cur.waitFrom ?: 0)
-                        resendDelayMs = ((if (again) now - cur.lastSendAt else 0) * 2).coerceIn(15_000, 300_000)
+                        val start = if (since > 0) since else if (again) (cur.waitFrom ?: cur.startedAt) else now
                         store.putPairing(cur.copy(lastSendAt = now, lastResult = r.value))
+                        if (now - start >= REPLY_RETRY_FOR_MS) return@tx SendStep.DONE // kept: app open or a tap sends it again
+                        resendDelayMs = ((if (again) now - cur.lastSendAt else 0) * 2).coerceIn(15_000, 300_000)
+                        resendSince = start
                         return@tx SendStep.RESEND
                     }
                     var next = cur.copy(lastSendAt = now, lastResult = r.value)
@@ -414,6 +425,11 @@ class PairingEngine(
                 is ApiResult.Http -> when {
                     r.status == 429 -> {
                         store.putPairing(cur.copy(notBefore = now + (r.retryAfter ?: 60) * 1000, lastSendAt = now))
+                        if (kind == PairKind.REPLY && cur.role == PairRole.X && cur.authorized) {
+                            val start = if (since > 0) since else now
+                            if (now - start >= REPLY_RETRY_FOR_MS) return@tx SendStep.DONE // kept: app open or a tap sends it again
+                            resendSince = start
+                        }
                         SendStep.WAIT_UNTIL
                     }
                     r.status >= 500 || r.isClockSkew -> SendStep.RETRY // the client already re-synced its clock
