@@ -65,7 +65,7 @@ distribution:
 Only `devices` and `listen` write to stdout, and only their data. Prompts, messages,
 hints, and errors go to stderr. The output of an `--exec` program passes through
 unchanged. Without `--files DIR`, a received file shows `File: not downloaded`, and
-listen prints the hint to use `--files DIR` once on stderr.
+listen prints one `Not saved:` line on stderr for each such file, with the steps to get it.
 
 Run `pusharmor COMMAND --help` for details. Files live in `~/.config/pusharmor`
 (or `$XDG_CONFIG_HOME/pusharmor`, `$PUSHARMOR_CONFIG`, or `--config DIR`).
@@ -113,6 +113,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 - `pusharmor devices` lists this device first, then the devices that want to pair or are
   pairing, then paired, not paired, and rejected ones. Within each, the oldest comes first,
   then by platform and ID.
+- `pusharmor listen` without `--files DIR` prints a `Not saved:` line for each received file,
+  with the file name, the sending device, and how to get the file.
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:

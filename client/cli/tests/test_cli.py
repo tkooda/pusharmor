@@ -3420,13 +3420,22 @@ def test_send_file_then_listen_files_saves_it(net, tmp_path, monkeypatch, capsys
     assert len(net.gets) == 1
 
 
-def test_listen_without_files_prints_name_size_expires_and_a_hint(net, tmp_path, monkeypatch, capsys):
+def test_listen_without_files_prints_name_size_expires_and_a_line_per_file(net, tmp_path, monkeypatch, capsys):
     a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, b"x" * 10, "a b.txt")
+    long = tmp_path / ("a-very-long-file-name-for-the-cut" + ".txt")
+    long.write_bytes(b"y")
     assert run(a, "send", "-d", pa.device_id(idb), "--file", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "--file", str(src)) == 0
+    assert run(a, "send", "-d", pa.device_id(idb), "--file", str(long)) == 0
     code, cap = _listen_files(net, b, capsys)
     assert "Type: file\n" in cap.out and "Body: a b.txt\nSize: 10 bytes\nExpires: " in cap.out
     assert "File: not downloaded\n" in cap.out and "--files" not in cap.out
-    assert cap.err.count("info: To download files, run: pusharmor listen --files DIR\n") == 1
+    who = q(pa.peer_label(state(b)["peers"][ida]))
+    line = ('info: Not saved: "%s" from %s. Run pusharmor listen --files DIR, then send the file again '
+            "from that device.\n")
+    assert cap.err.count(line % ("a b.txt", who)) == 2
+    assert cap.err.count(line % (pa.short_name(long.name), who)) == 1 and "..." in pa.short_name(long.name)
+    assert "To download files" not in cap.err
     assert net.gets == []
 
 

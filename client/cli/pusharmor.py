@@ -2138,7 +2138,6 @@ class Ctx:
         self.also = set()  # pair: the other devices already shown as also wanting to pair
         self.told = set()  # the devices whose pairing request was shown in this run
         self.list_only = False  # devices: no pairing calls; pair continues them
-        self.hinted = False  # listen: the hint to use --files was shown
 
     @property
     def me(self):
@@ -3728,9 +3727,10 @@ def cmd_listen(cx, args):
             except FileFail as e:
                 rec["error"] = str(e)
                 log("warning", str(e))
-        if rec["type"] == "file" and folder is None and not cx.hinted:
-            cx.hinted = True
-            log("info", "To download files, run: pusharmor listen --files DIR")
+        if rec["type"] == "file" and folder is None:
+            who = rec["name"] if rec["name"] == UNKNOWN_NAME else '"%s"' % rec["name"]
+            log("info", 'Not saved: "%s" from %s. Run pusharmor listen --files DIR, then send the file again '
+                "from that device." % (short_name(rec["body"]), who))
         if args.exec:
             return run_exec(args.exec, rec)
         if not args.quiet:
