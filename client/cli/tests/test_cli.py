@@ -1139,7 +1139,8 @@ def test_pair_timeouts_quote_the_device_name(net, tmp_path, monkeypatch, capsys)
     assert 'Pairing with "bee" timed out. Run: `pusharmor pair %s` to start again.\n' % pa.device_id(idb) in err
     assert ('error: Unable to pair with "bee". It did not answer in time. Run: `pusharmor pair %s` to try again.\n'
             % pa.device_id(idb) in err)
-    assert 'info: Waiting for "bee". Open PushArmor on it to continue pairing. Press Ctrl+C to stop.\n' in err
+    assert ("info: Waiting for the other device to accept. You can press Ctrl+C now; to finish later, run "
+            "`pusharmor pair` again after accepting on that device.\n" in err)
 
 
 def test_device_list_columns(net, tmp_path, monkeypatch, capsys):
@@ -2674,7 +2675,7 @@ def test_every_stderr_line_has_a_severity_prefix(net, tmp_path, monkeypatch, cap
     pair_two(monkeypatch, net, a, b)
     cap = capsys.readouterr()
     assert cap.out == ""  # login and pair: prompts and messages only, all on stderr
-    assert any(x.startswith("info: Waiting for ") and x.endswith(" Press Ctrl+C to stop.") for x in cap.err.splitlines())
+    assert any(x.startswith("info: Waiting for ") and "Ctrl+C" in x for x in cap.err.splitlines())
     assert run(a, "send", "-d", pa.device_id(my_id(b)), "hi") == 0
     cap = capsys.readouterr()
     assert cap.out == "" and cap.err == "Sent to 1 of 1 device.\n"

@@ -3647,7 +3647,8 @@ def pair_one(cx, x):
         if p["pinned"] and p["ruling"] == "approved" and p["approves_me"]:
             note("Paired with %s." % name)
             return EXIT_OK
-        r, wait = "sent", "Waiting for %s. Open PushArmor on it to continue pairing. Press Ctrl+C to stop." % name
+        r, wait = "sent", ("Waiting for the other device to accept. You can press Ctrl+C now; to finish later, run "
+                           "`pusharmor pair` again after accepting on that device.")
         if e and e["state"] == "shown" and not e["approved"]:
             if first and e["role"] == "N":
                 r = post_pair(cx, x, "open", e["msg"])
