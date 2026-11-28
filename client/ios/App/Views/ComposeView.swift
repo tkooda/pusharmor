@@ -20,14 +20,11 @@ enum RecipientMemory {
     }
 
     /// The Send button: remembers the selection on send only, so an abandoned selection
-    /// is not restored (L7), then sends. A one-off pick from the Devices list (`held`) is
-    /// remembered only once its send went through. True when sent, so the draft clears only then.
+    /// is not restored (L7), then sends. True when sent, so the draft clears only then.
     @MainActor
-    static func send(_ ids: Set<String>, held: Bool = false, _ run: () async -> Bool) async -> Bool {
-        if !held { save(ids) }
-        let sent = await run()
-        if held && sent { save(ids) }
-        return sent
+    static func send(_ ids: Set<String>, _ run: () async -> Bool) async -> Bool {
+        save(ids)
+        return await run()
     }
 }
 
@@ -280,8 +277,6 @@ struct ComposeView: View {
     @State private var toAll = false
     @State private var selected: Set<String> = []
     @State private var restored = false
-    /// The chips came from a device tapped in the Devices list: saved only once a send goes through.
-    @State private var oneOffPick = false
     #if DEBUG
     /// Screenshot mode fills the sample draft and selection once per launch, even over a draft the system restored.
     @State private var sampled = false
@@ -325,17 +320,6 @@ struct ComposeView: View {
         if selected.isEmpty, let only = SendScreenRules.soleDevice(cands) {
             selected = [only]
         }
-    }
-
-    /// A device tapped in the Devices list: only it is chosen, for this send; the remembered
-    /// selection stays as it was.
-    private func takePick() {
-        guard let id = model.sendTo else { return }
-        model.sendTo = nil
-        restored = true
-        oneOffPick = true
-        toAll = false
-        selected = [id]
     }
 
     private var hasRecipient: Bool {
@@ -388,10 +372,8 @@ struct ComposeView: View {
             if case .success(let u) = result { choose(u, scoped: true, temp: false) }
         }
         .onAppear {
-            takePick()
             restoreSelection()
         }
-        .onChange(of: model.sendTo) { _, _ in takePick() }
         .onChange(of: candidates.map { $0.id.text }) { _, _ in restoreSelection() }
         .onChange(of: text) { _, t in
             model.setDraft(t)
@@ -582,14 +564,12 @@ struct ComposeView: View {
                     let all = toAll && showAll
                     let ids = all ? [] : candidates.filter { selected.contains($0.id.text) && enabled($0) }.map { $0.id.text }
                     let sel = selected
-                    let held = oneOffPick
                     let chosenPeers = all ? model.allSet : candidates.filter { selected.contains($0.id.text) && enabled($0) }
                     sendNames = PeerLabel.sorted(chosenPeers).map { model.label($0) }
                     sendCaption = FileUi.sending(c.name, to: sendNames)
                     Task {
                         // the upload started: the file clears; the result comes as the toast
-                        if await RecipientMemory.send(sel, held: held, { await model.sendFile(c.url, name: c.name, scoped: c.scoped, toAll: all, peerIds: ids) }) {
-                            if held { oneOffPick = false }
+                        if await RecipientMemory.send(sel, { await model.sendFile(c.url, name: c.name, scoped: c.scoped, toAll: all, peerIds: ids) }) {
                             removeChosen()
                         }
                     }
@@ -601,15 +581,13 @@ struct ComposeView: View {
                 let all = toAll && showAll
                 let ids = all ? [] : candidates.filter { selected.contains($0.id.text) && enabled($0) }.map { $0.id.text }
                 let sel = selected
-                let held = oneOffPick
                 let chosen = all ? model.allSet : candidates.filter { selected.contains($0.id.text) && enabled($0) }
                 sendNames = PeerLabel.sorted(chosen).map { model.label($0) }
                 let kind = SendScreenRules.sendType(t, asURL: u, asText: a)
                 sendCaption = sendNames.count > 1 ? S.sendingHeader(kind) : S.sending(kind, to: sendNames)
                 Task {
                     // A failed send keeps the draft, so "Unable to send." can be retried.
-                    if await RecipientMemory.send(sel, held: held, { await model.send(t, asURL: u, asText: a, toAll: all, peerIds: ids) }) {
-                        if held { oneOffPick = false }
+                    if await RecipientMemory.send(sel, { await model.send(t, asURL: u, asText: a, toAll: all, peerIds: ids) }) {
                         text = ""
                         typeChoice = SendAsTextChoice()
                     }

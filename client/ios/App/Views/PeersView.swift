@@ -547,12 +547,13 @@ struct PeerRowView: View {
         } else {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 8) {
-                    // a tap opens the Send screen with only this device chosen
+                    // a tap copies this device's ID
                     header(icons: true)
                         .contentShape(Rectangle())
-                        .onTapGesture { if greyed { Task { await model.tapGreyed() } } else { model.openSend(to: p) } }
+                        .onTapGesture { if greyed { Task { await model.tapGreyed() } } else { model.copyDeviceId(p.id.raw) } }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(greyed ? [] : AccessibilityTraits.isButton)
+                        .accessibilityHint(greyed ? "" : "Copies the device ID")
                     PeerPendingLines(p: p)
                 }
                 // Full width so the status icons in the header sit just left of the menu button.
