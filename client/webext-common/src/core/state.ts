@@ -39,6 +39,7 @@ export interface PairEntry {
   last_send?: number;
   wait_from?: number; // start of the current no-reply window (ms); started when absent
   last_result?: string;
+  reply_tries?: number; // X: automatic resends of an unsent reply so far
   approved?: boolean; // this device tapped Approve
   approve_body?: string; // stored POST /approve body (same bytes on re-fetch)
   approve_name?: string; // own name when approve_body was built

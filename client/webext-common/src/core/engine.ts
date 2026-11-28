@@ -179,6 +179,8 @@ const WIPE_CHECK = "wipe_check";
 /** Waits before the retries of a push PATCH the relay server refused. */
 const PUSH_MISS_SHOWN = 3;
 const PUSH_RETRY_MS = [30_000, 120_000, 600_000];
+/** An unsent reply with no server wait is sent again by itself after these waits (the last one repeats). */
+const REPLY_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
 /** meta key: the account id of the last registration (kept by a wipe, so the history can be archived). */
 const ACCOUNT = "account";
 /** Length of an account id: the first 9 bytes of a peer id, in base64url. */
@@ -842,9 +844,17 @@ export class Engine {
     if (res.result === "sent") {
       upd.unsent = false;
       if (upd.state === "prompted") upd.state = "replied";
+      if (upd.reply_tries) {
+        delete upd.reply_tries;
+        this.p.clearAlarm("pair:" + from);
+      }
     } else if (res.notBefore) {
       upd.not_before = res.notBefore;
       this.p.alarmAt("pair:" + from, res.notBefore);
+    } else if (upd.unsent) {
+      const n = upd.reply_tries ?? 0;
+      upd.reply_tries = n + 1;
+      this.p.alarmAt("pair:" + from, now(this.p) + REPLY_RETRY_MS[Math.min(n, REPLY_RETRY_MS.length - 1)]!);
     }
     await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
     return res;

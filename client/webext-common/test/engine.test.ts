@@ -873,6 +873,30 @@ test("Retry-After on an automatic reply: not_before stored, earlier triggers do 
   assert.equal(w.queue.length, 1);
 });
 
+test("an automatic reply that did not go through is sent again by itself 15 s later, then backs off", async () => {
+  const { w, a, b, clock } = await setup();
+  await refresh(a, b);
+  await a.e.pairStart(b.id);
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  await deliver(w, b);
+  const e = (await getEntry(b.p.storageLocal, a.id))!;
+  assert.equal(e.state, "prompted");
+  assert.equal(e.last_result, "failed");
+  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 15_000);
+  clock.t += 15_000;
+  b.p.alarms.delete("pair:" + a.id); // the alarm fires
+  await b.e.sendReply(a.id);
+  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 30_000);
+  clock.t += 30_000;
+  b.p.alarms.delete("pair:" + a.id);
+  await b.e.sendReply(a.id);
+  const after = (await getEntry(b.p.storageLocal, a.id))!;
+  assert.equal(after.state, "replied");
+  assert.equal(after.unsent, false);
+  assert.equal(b.p.alarms.has("pair:" + a.id), false);
+  assert.equal(w.take(a.id).length, 1);
+});
+
 test("failed automatic reply stays prompted with authorized and unsent; sweep re-sends the same r_X", async () => {
   const { w, a, b, clock } = await setup();
   await refresh(a, b);
