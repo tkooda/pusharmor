@@ -2256,9 +2256,9 @@ def reconcile_allow(cx):
             d["my_allow"] = [x for x in d["my_allow"] if x != i]
 
 
-def allow_list_call(cx, method, path, body_of, content, with_id=True):
+def allow_list_call(cx, method, path, body_of, content, with_id=True, batch=False):
     """Signed call whose m covers the allow list; 400 "messages missing" -> reconcile + one retry.
-    content(id, row, n, names) -> (type, value)."""
+    content(id, row, n, names) -> (type, value). batch: split into calls of at most 24 devices."""
     extra = []
     for attempt in (0, 1):
         names = {}
@@ -2270,7 +2270,14 @@ def allow_list_call(cx, method, path, body_of, content, with_id=True):
                     type_, value = content(pid, p, n, names)
                     m[pid] = seal_msg(cx.keys, pid, p, n, type_, value)
         try:
-            return cx.api.call(method, path, body_of(m, names), with_id=with_id)
+            if not batch:
+                return cx.api.call(method, path, body_of(m, names), with_id=with_id)
+            ids, out = list(m), None
+            for i in range(0, max(len(ids), 1), 24):
+                part = ids[i:i + 24]
+                out = cx.api.call(method, path, body_of({k: m[k] for k in part}, {k: names[k] for k in part if k in names}),
+                                  with_id=with_id)
+            return out
         except ApiError as e:
             if attempt or e.status != 400 or e.error != "messages missing":
                 raise
@@ -3328,7 +3335,7 @@ def choose_evict(peers):
         a = ask("Numbers to remove (for example: 1 3), or Enter to stop: ")
     except EOFError:
         a = ""
-    picks = sorted({int(w) for w in a.split() if re.fullmatch(r"[0-9]{1,2}", w) and 1 <= int(w) <= len(rows)})
+    picks = sorted({int(w) for w in a.split() if re.fullmatch(r"[0-9]+", w) and 1 <= int(w) <= len(rows)})
     if not picks or len(picks) > 24:
         raise Fail("No devices were chosen to remove, so you are not logged in. Run `pusharmor login` to try again.")
     return [rows[i - 1]["id"] for i in picks]
@@ -3785,11 +3792,21 @@ def seal_to_targets(cx, args, type_, value):
 
 
 def post_send(cx, m, names):
-    j = cx.api.call("POST", "/v1/send", {"v": 1, "m": m})
-    res = j.get("r") if isinstance(j.get("r"), dict) else {}
+    res, ids, err = {}, list(m), None
+    for i in range(0, max(len(ids), 1), 24):
+        try:
+            j = cx.api.call("POST", "/v1/send", {"v": 1, "m": {k: m[k] for k in ids[i:i + 24]}})
+        except (ApiError, Fail) as e:
+            if not i:
+                raise
+            err = e  # earlier calls went through: report them, then this error
+            break
+        res.update(j.get("r") if isinstance(j.get("r"), dict) else {})
     failed = [pid for pid in m if res.get(pid) != "sent"]
     with cx.store.state() as d:
         for pid in failed:
+            if err and pid not in res:
+                continue
             r = res.get(pid) if isinstance(res.get(pid), str) else "failed"
             log("error", ("Unable to deliver message to %s." if r == "gone" else "Unable to send to %s.")
                 % names[pid] + " " + device_reason(r))
@@ -3799,6 +3816,8 @@ def post_send(cx, m, names):
             if p and r == "not listening":
                 p["listening"] = False
     note("Sent to %d of %d device%s." % (len(m) - len(failed), len(m), "" if len(m) == 1 else "s"))
+    if err:
+        raise err
     return EXIT_SEND if failed else EXIT_OK
 
 
@@ -3838,7 +3857,7 @@ def cmd_rename(cx, args):
         names[pid] = seal_name_entry(pid, b64d(p["enc_pub"]), e)
         return "rename", e
 
-    allow_list_call(cx, "PATCH", "/v1/peers/" + cx.me, lambda m, names: {"name": names, "m": m}, content)
+    allow_list_call(cx, "PATCH", "/v1/peers/" + cx.me, lambda m, names: {"name": names, "m": m}, content, batch=True)
     with cx.store.state() as d:
         d["name"] = name
     note('This device is now named "%s".' % name)

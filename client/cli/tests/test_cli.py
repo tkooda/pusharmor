@@ -3583,3 +3583,77 @@ def test_place_removes_its_empty_name_when_the_rename_fails(tmp_path, monkeypatc
     with pytest.raises(OSError):
         pa._place(str(tmp), str(tmp_path), "a.txt")
     assert sorted(os.listdir(tmp_path)) == [".pusharmor-x.tmp"]
+
+
+class _Box:
+    def __init__(self, d):
+        self.d = d
+
+    @contextlib.contextmanager
+    def state(self, write=True):
+        yield self.d
+
+
+class _Api:
+    def __init__(self):
+        self.calls = []
+
+    def call(self, method, path, body, with_id=True):
+        self.calls.append((method, path, body))
+        return {"r": {k: "sent" for k in body["m"]}}
+
+
+def _many(n):
+    peers = {}
+    for i in range(n):
+        peers["%040d" % i] = {"pinned": True, "pairing_id": "AAAA", "ruling": "approved", "n": 0, "name": "n%d" % i,
+                              "enc_pub": "AAAA", "approves_me": True, "logged_out": False, "listening": True,
+                              "missing": False, "platform": "cli", "h": 0, "seen": 0}
+    return peers
+
+
+def test_choose_evict_picks_row_over_99(monkeypatch, capsys):
+    rows = [{"id": pa.b64e(bytes([i]) * 30), "platform": "ios", "created": 10} for i in range(120)]
+    monkeypatch.setattr(pa, "ask", lambda prompt="": "100")
+    assert pa.choose_evict(rows) == [rows[99]["id"]]
+
+
+def test_send_to_30_devices_makes_two_calls(monkeypatch):
+    cx = type("Cx", (), {})()
+    cx.api, cx.store = _Api(), _Box({"peers": _many(30)})
+    cx.need = lambda: None
+    m = {k: "x" for k in cx.store.d["peers"]}
+    pa.post_send(cx, m, {k: k for k in m})
+    sizes = [len(c[2]["m"]) for c in cx.api.calls]
+    assert len(sizes) == 2 and max(sizes) <= 24 and sum(sizes) == 30
+
+
+def test_rename_with_30_devices_makes_two_calls(monkeypatch):
+    cx = type("Cx", (), {})()
+    cx.api, cx.store = _Api(), _Box({"peers": _many(30), "name": "old"})
+    cx.need = lambda: None
+    cx.keys = {"sign": b"", "id": "", "enc": b""}
+    monkeypatch.setattr(pa, "seal_msg", lambda *a: "x")
+    monkeypatch.setattr(pa, "make_name_entry", lambda *a: "e")
+    monkeypatch.setattr(pa, "seal_name_entry", lambda *a: "s")
+    cx.me = "M"
+    args = type("A", (), {"name": "new"})()
+    assert pa.cmd_rename(cx, args) == 0
+    calls = cx.api.calls
+    assert len(calls) == 2 and all(c[0] == "PATCH" for c in calls)
+    assert all(len(c[2]["m"]) <= 24 and len(c[2]["name"]) <= 24 for c in calls)
+    assert sum(len(c[2]["m"]) for c in calls) == 30
+
+
+def test_send_to_30_devices_reports_the_first_call_when_the_second_fails(capsys):
+    class FailSecond(_Api):
+        def call(self, method, path, body, with_id=True):
+            if self.calls:
+                raise pa.TempFail("down", 503)
+            return super().call(method, path, body, with_id)
+    cx = type("Cx", (), {})()
+    cx.api, cx.store = FailSecond(), _Box({"peers": _many(30)})
+    m = {k: "x" for k in cx.store.d["peers"]}
+    with pytest.raises(pa.TempFail):
+        pa.post_send(cx, m, {k: k for k in m})
+    assert "Sent to 24 of 30 devices." in capsys.readouterr().err
