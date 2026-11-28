@@ -1963,6 +1963,16 @@ def test_choose_evict_lists_fewest_pairings_then_oldest(monkeypatch, capsys):
     assert lines[1] == "  1  %s  iOS  added %s" % (pa.device_id("D" * 40), pa.local_date(400))
 
 
+def test_choose_evict_lists_fewest_pairs_then_oldest(monkeypatch, capsys):
+    def row(c, pairs, created):
+        return {"id": c * 40, "platform": "ios", "created": created, "pairs": pairs, "approves": 0, "approved_by": 0}
+    rows = [row("A", 2, 100), row("B", 0, 300), row("C", 1, 200), row("D", 0, 50), row("E", 1, 100)]
+    monkeypatch.setattr(pa, "ask", lambda prompt="": "1 2 3 4 5")
+    assert pa.choose_evict(rows) == [c * 40 for c in "DBECA"]
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[1] == "  1  %s  iOS  added %s  (pairs: 0)" % (pa.device_id("D" * 40), pa.local_date(50))
+
+
 def test_pairs_text():
     assert pa.pairs_text(0) == "(pairs: 0)"
     assert pa.pairs_text(7) == "(pairs: 7)"

@@ -3329,12 +3329,17 @@ def choose_evict(peers):
     rows = [p for p in (peers if isinstance(peers, list) else [])
             if isinstance(p, dict) and isinstance(p.get("id"), str) and len(p["id"]) == 40 and b64ok(p["id"])]
     n = lambda v: v if type(v) is int else 0
-    rows.sort(key=lambda p: (n(p.get("approves")) + n(p.get("approved_by")), n(p.get("created"))))  # fewest pairings, then oldest
+    has_pairs = bool(rows) and all(type(p.get("pairs")) is int for p in rows)
+    if has_pairs:
+        rows.sort(key=lambda p: (p["pairs"], n(p.get("created"))))  # fewest pairs, then oldest
+    else:
+        rows.sort(key=lambda p: (n(p.get("approves")) + n(p.get("approved_by")), n(p.get("created"))))  # older Worker
     note("This account already has %d devices, the most it can have. To add this device, remove one or more."
           " A removed device must log in again and pair with every device again." % len(rows))
     for i, p in enumerate(rows, 1):
         added = local_date(p["created"] if type(p.get("created")) is int else 0)
-        note("  %d  %s  %s  added %s" % (i, device_id(p["id"]), platform_label(str(p.get("platform", ""))), added))
+        line = "  %d  %s  %s  added %s" % (i, device_id(p["id"]), platform_label(str(p.get("platform", ""))), added)
+        note(line + "  " + pairs_text(p["pairs"]) if has_pairs else line)
     try:
         a = ask("Numbers to remove (for example: 1 3), or Enter to stop: ")
     except EOFError:
