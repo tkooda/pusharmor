@@ -37,7 +37,7 @@ test("Devices: a paired device's status icons sit at the right end of its status
   assert.match(css, /\.sline \.stat \{ margin-left: auto; \}/);
 });
 
-test("Devices: a tap on a paired device card copies its device ID; buttons and devices not paired do not", async () => {
+test("Devices: a tap on a paired device card copies its device ID; buttons do not", async () => {
   const copied: string[] = [];
   const id = "A".repeat(40);
   const r = await draw([peer({ id }), peer({ id: "B".repeat(40), label: "Tablet", paired: false, section: "waiting", approvesMe: false, actions: ["pair", "deny"] })], (t) => void copied.push(t));
@@ -47,8 +47,30 @@ test("Devices: a tap on a paired device card copies its device ID; buttons and d
   assert.match(copied[0], /^\d{3}-\d{3}-\d{3}$/);
   click(card, find(card, (x) => x.tag === "button")!); // the More menu button
   assert.equal(copied.length, 1);
-  const other = find(r, (x) => x.attrs.id === "peer-" + "B".repeat(40))!;
-  assert.deepEqual(other.on.click ?? [], []);
+});
+
+test("Devices: a tap on a device in any state copies its device ID; a greyed name keeps its own tap", async () => {
+  const ids = ["B", "C", "D", "E", "F"].map((c) => c.repeat(40));
+  const copied: string[] = [];
+  const r = await draw(
+    [
+      peer({ id: ids[0], label: "Tablet", paired: false, section: "waiting", approvesMe: false, actions: ["pair", "deny"] }),
+      peer({ id: ids[1], label: "Watch", paired: false, section: "pairing", fingerprint: "ABCD", pk: "k", actions: ["approve", "deny"] }),
+      peer({ id: ids[2], label: "Old", greyed: "logged out" }),
+      peer({ id: ids[3], label: "Gone", rejected: true, paired: false, section: "waiting", actions: ["pair"] }),
+    ],
+    (t) => void copied.push(t),
+  );
+  for (const id of ids.slice(0, 4)) {
+    const row = find(r, (x) => x.attrs.id === "peer-" + id)!;
+    click(row, find(row, (x) => hasClass(x, "t2") || hasClass(x, "pair-head"))!);
+    assert.equal(copied.pop(), idText(id), id);
+    click(row, find(row, (x) => x.tag === "button")!);
+    assert.equal(copied.length, 0, "a button does not copy");
+  }
+  const old = find(r, (x) => x.attrs.id === "peer-" + ids[2])!;
+  click(old, find(old, (x) => hasClass(x, "name"))!);
+  assert.equal(copied.length, 0, "the greyed name tap is not a copy");
 });
 
 test("Devices: the popup copies the tapped device ID with the Device ID copied toast, and the tap does not open Send", () => {

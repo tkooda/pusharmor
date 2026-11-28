@@ -64,7 +64,7 @@ export function resetPeersView(): void {
 /** Draws the list again, with focus on that row after an action. */
 type Redraw = (focusId?: string) => Promise<void>;
 
-/** copyId: a tap on a paired device card copies its device ID (the "NNN-NNN-NNN" text). */
+/** copyId: a tap on any device card copies its device ID (the "NNN-NNN-NNN" text). */
 export async function renderPeers(env: UiEnv, root: HTMLElement, full: boolean, highlight?: string, focusId?: string, openPair = false, copyId?: (text: string) => void): Promise<void> {
   const data = await rpc<{ self?: { id: string } | null; peers: PeerView[]; allowContent?: boolean }>(env, "peers");
   clear(root);
@@ -90,7 +90,7 @@ export async function renderPeers(env: UiEnv, root: HTMLElement, full: boolean, 
     const cards = peers.filter((p) => p.fingerprint);
     const rest = peers.filter((p) => !p.fingerprint);
     if (!peers.length) return [];
-    return [sh(title), ...cards.map((p) => pairCard(env, p, redraw)), ...(rest.length ? [group(...rest.map((p) => (first ? peerRow(env, p, redraw) : peerRow(env, p, redraw, allow, data.self?.id, copyId))))] : [])];
+    return [sh(title), ...cards.map((p) => pairCard(env, p, redraw, copyId)), ...(rest.length ? [group(...rest.map((p) => (first ? peerRow(env, p, redraw, undefined, undefined, copyId) : peerRow(env, p, redraw, allow, data.self?.id, copyId))))] : [])];
   };
   if (!data.peers.some((p) => p.paired)) {
     // no paired device yet: the first-pair steps and the devices waiting to pair (live)
@@ -125,7 +125,7 @@ export async function renderPeers(env: UiEnv, root: HTMLElement, full: boolean, 
     }
     root.append(pairNew(openPair));
   }
-  if (rejected.length) root.append(rejectedSection(env, rejected, redraw));
+  if (rejected.length) root.append(rejectedSection(env, rejected, redraw, copyId));
   // new devices and pairing steps arrive by push into the local list: read it again every few seconds, redraw on a change
   const key = JSON.stringify(data.peers);
   const timer = setInterval(async () => {
@@ -196,8 +196,8 @@ function pairNew(open = false): HTMLElement {
 }
 
 /** "Rejected devices": a collapsed section at the bottom of the list; Pair on a row ends the rejection and starts pairing. */
-function rejectedSection(env: UiEnv, peers: PeerView[], redraw: Redraw): HTMLElement {
-  const d = h("details", { class: "rejected", open: rejectedOpen }, h("summary", { class: "sh" }, "Rejected devices (" + peers.length + ")"), group(...peers.map((p) => peerRow(env, p, redraw))));
+function rejectedSection(env: UiEnv, peers: PeerView[], redraw: Redraw, copyId?: (text: string) => void): HTMLElement {
+  const d = h("details", { class: "rejected", open: rejectedOpen }, h("summary", { class: "sh" }, "Rejected devices (" + peers.length + ")"), group(...peers.map((p) => peerRow(env, p, redraw, undefined, undefined, copyId))));
   d.addEventListener("toggle", () => {
     rejectedOpen = (d as HTMLDetailsElement).open;
   });
@@ -304,6 +304,17 @@ function statusIcons(p: PeerView, globalAllow: boolean): HTMLElement {
   return h("span", { class: "stat", role: "img", "aria-label": statusLabel(send, notif) }, one("send", send), one("bell", notif));
 }
 
+/** A tap on a device card, outside its controls (and `skip`), copies its device ID. */
+function tapCopy(card: HTMLElement, p: PeerView, copyId: ((text: string) => void) | undefined, skip = ""): void {
+  const did = idText(p.id);
+  if (!copyId || !did) return;
+  card.classList.add("copyid");
+  card.addEventListener("click", (ev: Event) => {
+    if ((ev.target as Element | null)?.closest("button, a, input, code, .more" + skip)) return;
+    copyId(did);
+  });
+}
+
 function peerRow(env: UiEnv, p: PeerView, redraw: Redraw, globalAllow = true, selfId?: string, copyId?: (text: string) => void): HTMLElement {
   // a grey status under a full-strength name: logged out, send only, wants to pair again, rejected this device
   const dim = p.greyed !== null && !["logged out", "send only", T.wantsPairAgain, T.rejectedThis].includes(p.greyed);
@@ -336,15 +347,8 @@ function peerRow(env: UiEnv, p: PeerView, redraw: Redraw, globalAllow = true, se
   const more = menuFor(env, p, redraw, globalAllow);
   if (more) row.append(more);
   if (wide) row.append(h("div", { class: "pair-acts" }, ...main.map((a) => actionButton(env, a, p, redraw))));
-  // a paired device: a tap on its card (not on a button, the menu, or a command) copies its device ID
-  const did = p.paired ? idText(p.id) : null;
-  if (copyId && did) {
-    row.classList.add("copyid");
-    row.addEventListener("click", (ev: Event) => {
-      if ((ev.target as Element | null)?.closest("button, a, input, code, .more")) return;
-      copyId(did);
-    });
-  }
+  // a tap on a device card (not on a button, the menu, or a command) copies its device ID; a greyed name keeps its own tap
+  tapCopy(row, p, copyId, p.greyed ? ", .name" : "");
   return row;
 }
 
@@ -357,7 +361,7 @@ function pairTitle(p: PeerView): string {
 }
 
 /** Pairing card with the fingerprint plate (rendered before This device). */
-function pairCard(env: UiEnv, p: PeerView, redraw: Redraw): HTMLElement {
+function pairCard(env: UiEnv, p: PeerView, redraw: Redraw, copyId?: (text: string) => void): HTMLElement {
   const card = h("div", { class: "pair", id: "peer-" + p.id, tabindex: "-1" });
   const chars = Array.from(p.fingerprint ?? "");
   const head = h(
@@ -390,6 +394,7 @@ function pairCard(env: UiEnv, p: PeerView, redraw: Redraw): HTMLElement {
   if (p.actions.includes("cancel")) foot.append(actionButton(env, "cancel", p, redraw, ""));
   if (p.countdown) foot.append(h("span", { class: "t2 countdown" }, T.countdownLeft(p.countdown)));
   if (foot.firstChild) card.append(foot);
+  tapCopy(card, p, copyId);
   return card;
 }
 
