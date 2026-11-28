@@ -153,6 +153,30 @@ class EngineTest {
         assertEquals(0L, n.store.peer(x.id)!!.lastN)
     }
 
+    /** An authorized reply answered 200 with a word other than "sent" is retried by the worker, not dropped. */
+    @Test fun replyWithOtherResultWordIsRetried() {
+        assertEquals(PairStart.STARTED, n.pairing.tapPair(x.id, t0))
+        n.runPairSends(t0)
+        x.deliver(t0)
+        x.store.putPairing(x.pairing.promptOnFailure(x.store.pairing(n.id)!!)) // the [Reply] row
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0))
+        val kept = x.store.pairing(n.id)!!
+        assertEquals(PairState.PROMPTED, kept.state)
+        assertTrue(kept.pendingMessage != null)
+        assertEquals("failed", kept.lastResult)
+        assertEquals(15_000L, x.pairing.resendDelayMs)
+        assertEquals(0L, kept.notBefore) // not a server wait: a [Reply] tap sends at once
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 15_000))
+        assertEquals(30_000L, x.pairing.resendDelayMs)
+        assertEquals(PairingEngine.SendStep.DONE, x.pairing.sendPending(n.id, t0 + 45_000))
+        val done = x.store.pairing(n.id)!!
+        assertEquals(PairState.REPLIED, done.state)
+        assertEquals(null, done.pendingMessage)
+        assertEquals("sent", done.lastResult)
+    }
+
     @Test fun pairSendClockSkewIsRetriedNotPermanent() {
         assertEquals(PairStart.STARTED, n.pairing.tapPair(x.id, t0))
         n.skewNext = 1

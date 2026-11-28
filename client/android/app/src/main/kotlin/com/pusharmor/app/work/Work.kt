@@ -110,6 +110,10 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 Work.pairSend(applicationContext, peer, replace = true, delayMs = (nb - now).coerceAtLeast(1000))
                 Result.success()
             }
+            PairingEngine.SendStep.RESEND -> {
+                Work.pairSend(applicationContext, peer, replace = true, delayMs = engine.resendDelayMs)
+                Result.success()
+            }
             PairingEngine.SendStep.STOP -> { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError); Result.success() }
         }
     }

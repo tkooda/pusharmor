@@ -25,6 +25,7 @@ class FakeWorker {
         var platform = "android"
         var listening = true
         var skewNext = 0
+        var pairResultNext: String? = null
         var rateLimitNext = 0
         var offline = false
         /** These /v1/send calls (1 = this device's first) fail with a network error. */
@@ -117,6 +118,7 @@ class FakeWorker {
 
         override fun pair(x: String, kind: String, c: String): ApiResult<String> {
             gate("pair:$kind")?.let { return it }
+            d.pairResultNext?.let { d.pairResultNext = null; return ApiResult.Ok(it) }
             val t = devices[x] ?: return ApiResult.Ok("unknown")
             // Pairing messages pass a reject, so a rejected device can pair again.
             t.inbox.add(c)

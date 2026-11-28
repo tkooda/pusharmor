@@ -371,7 +371,11 @@ class PairingEngine(
         return ok
     }
 
-    enum class SendStep { DONE, RETRY, WAIT_UNTIL, STOP }
+    enum class SendStep { DONE, RETRY, WAIT_UNTIL, STOP, RESEND }
+
+    /** [RESEND]: the wait before the reply is sent again (not a server wait, so a tap still sends at once). */
+    var resendDelayMs = 0L
+        private set
 
     /** The failed reply of the last [sendPending] call (null after a success); the worker shows it when it gives up. */
     var lastError: ApiResult<*>? = null
@@ -394,6 +398,13 @@ class PairingEngine(
             when (r) {
                 is ApiResult.Ok -> {
                     val sent = cur.pendingMessage == msg
+                    val replyNotSent = kind == PairKind.REPLY && r.value != "sent" && sent && cur.role == PairRole.X && cur.authorized
+                    if (replyNotSent) { // kept and sent again by itself: 15 s, then twice the last wait, up to 300 s
+                        val again = cur.lastResult != null && cur.lastResult != "sent" && cur.lastSendAt > 0 && cur.lastSendAt >= (cur.waitFrom ?: 0)
+                        resendDelayMs = ((if (again) now - cur.lastSendAt else 0) * 2).coerceIn(15_000, 300_000)
+                        store.putPairing(cur.copy(lastSendAt = now, lastResult = r.value))
+                        return@tx SendStep.RESEND
+                    }
                     var next = cur.copy(lastSendAt = now, lastResult = r.value)
                     if (sent) next = next.copy(pendingKind = null, pendingMessage = null)
                     if (r.value == "sent" && next.role == PairRole.X && next.state == PairState.PROMPTED && next.authorized) next = next.copy(state = PairState.REPLIED)
