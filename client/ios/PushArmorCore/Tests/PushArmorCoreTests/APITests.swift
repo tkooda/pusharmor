@@ -13,7 +13,7 @@ final class APITests: XCTestCase {
     func testRetryOn429HonorsRetryAfterAnd503Backoff() async {
         let w = FakeWorker(), rec = Recorder()
         let api = client(w, rec)
-        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\",\"retry_after\":2}")
+        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\"}", retryAfter: "2")
         w.script("POST", "/v1/auth/email", 503, "{\"error\":\"unavailable\"}")
         w.script("POST", "/v1/auth/email", 200, "{\"request_token\":\"rt\"}")
         let r = await AuthClient(api: api).emailStart(email: "A@B.com", signPub: SoftwareSigner().publicKey, purpose: .register, turnstile: "t")
@@ -21,24 +21,32 @@ final class APITests: XCTestCase {
         XCTAssertEqual(rec.sleeps, [2, 3])
     }
 
-    /// an extreme retry_after is clamped to 0...3600 before any sleep or clock sum.
+    /// an extreme Retry-After is clamped to 0...604800 before any sleep or clock sum.
     func testExtremeRetryAfterIsClamped() async {
-        func ra(_ v: String) -> Int? { APIReply(status: 429, body: Data("{\"retry_after\":\(v)}".utf8)).retryAfter }
-        XCTAssertEqual(ra("-5"), 0)
-        XCTAssertEqual(ra("9223372036854775807"), 3600)
-        XCTAssertEqual(ra("-9223372036854775808"), 0)
+        func ra(_ v: String) -> Int? { APIReply(status: 429, body: Data("{}".utf8), retryAfterHeader: v).retryAfter }
+        XCTAssertNil(ra("-5"))
+        XCTAssertEqual(ra("9223372036854775807"), 604800)
+        XCTAssertEqual(ra("99999999999999999999999"), 604800)
+        XCTAssertNil(ra("Wed, 21 Oct 2026 07:28:00 GMT"))
+        XCTAssertEqual(ra(" 7 "), 7)
         XCTAssertEqual(ra("3600"), 3600)
-        XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: ra("-5"), elapsed: 0), 0)
+        XCTAssertEqual(ra("259200"), 259200)   // 3 days in full
+        XCTAssertEqual(ra("864000"), 604800)   // 10 days clamps to 7
+        // a 5xx with a hint longer than the budget is not retried early
+        XCTAssertNil(RetryPolicy.delay(retriesDone: 0, status: 503, retryAfter: 60, elapsed: 0))
+        XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 503, retryAfter: 5, elapsed: 0), 5)
+        XCTAssertNil(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: 259200, elapsed: 0))
+        XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: ra("0"), elapsed: 0), 0)
         let w = FakeWorker(), rec = Recorder()
         let api = client(w, rec)
-        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\",\"retry_after\":-5}")
+        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\"}", retryAfter: "0")
         w.script("POST", "/v1/auth/email", 200, "{\"request_token\":\"rt\"}")
         let r = await AuthClient(api: api).emailStart(email: "a@b.com", signPub: SoftwareSigner().publicKey, purpose: .register, turnstile: "t")
         XCTAssertEqual(r, .requestToken("rt"))
         XCTAssertEqual(rec.sleeps, [0])
-        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\",\"retry_after\":9223372036854775807}")
+        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\"}", retryAfter: "9223372036854775807")
         let r2 = await AuthClient(api: api).emailStart(email: "a@b.com", signPub: SoftwareSigner().publicKey, purpose: .register, turnstile: "t")
-        XCTAssertEqual(r2, .rateLimited(3600))
+        XCTAssertEqual(r2, .rateLimited(604800))
         XCTAssertEqual(rec.sleeps, [0])
     }
 
@@ -92,7 +100,7 @@ final class APITests: XCTestCase {
     func testNoRetryOnLongRetryAfter() async {
         let w = FakeWorker(), rec = Recorder()
         let api = client(w, rec)
-        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\",\"retry_after\":60}")
+        w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\"}", retryAfter: "60")
         let r2 = await AuthClient(api: api).emailStart(email: "a@b.com", signPub: SoftwareSigner().publicKey, purpose: .register, turnstile: "t")
         XCTAssertEqual(r2, .rateLimited(60))
         XCTAssertEqual(rec.sleeps, [])

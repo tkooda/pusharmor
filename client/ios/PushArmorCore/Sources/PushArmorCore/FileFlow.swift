@@ -47,14 +47,13 @@ public enum FileFlow {
 
     /// The decision after upload try number `tries` (1-based): a 401 time error, a transport
     /// error, a 429 rate limit or a 5xx is sent again while tries < 3; anything else is final.
-    public static func afterUpload(status: Int, json: JSONValue?, tries: Int) -> UploadNext {
+    public static func afterUpload(status: Int, json: JSONValue?, tries: Int, retryHeader: Int64? = nil) -> UploadNext {
         if (200 ... 299).contains(status) {
             guard let r = UploadReply.parse(json) else { return .final(.failed, nil) }
             return .uploaded(r)
         }
         let error = json?["error"]?.stringValue
-        var ra: Int64? = nil
-        if case .number(let t)? = json?["retry_after"] { ra = FileRef.uint(t) }
+        let ra: Int64? = retryHeader.flatMap { $0 > 0 ? $0 : nil }
         if status == 401 && error == "clock skew" {
             return tries < FileRules.uploadTries ? .resubmit(nil) : .final(.failed, nil)
         }
@@ -186,9 +185,9 @@ extension Core {
 
     /// The download task of `id` ended (see Store.fileTaskEnded).
     public func fileTaskEnded(_ id: Int64, task: String, status: Int, body: Data?, blobArrived: Bool, received: Int64 = 0,
-                              resumable: Bool = false) throws {
+                              resumable: Bool = false, retryHeader: Int64? = nil) throws {
         try store.fileTaskEnded(id, task: task, status: status, body: body, blobArrived: blobArrived, received: received,
-                                resumable: resumable)
+                                resumable: resumable, retryHeader: retryHeader)
     }
 
     /// App only: checks an arrived blob (HTTP status first, then size and sha256) and moves
@@ -405,7 +404,8 @@ extension Core {
     /// An upload try of send `id` ended with this reply (status 0 = transport error). PA-Epoch
     /// updates the clock offset before a resubmit is signed.
     @discardableResult
-    public func fileUploadEnded(_ id: Int64, status: Int, body: Data?, epoch: String?, task: String? = nil) throws -> FileFlow.UploadNext? {
+    public func fileUploadEnded(_ id: Int64, status: Int, body: Data?, epoch: String?, task: String? = nil,
+                                retryHeader: Int64? = nil) throws -> FileFlow.UploadNext? {
         if let e = epoch, let sec = Int64(e), (1 ... APIClient.maxEpochS).contains(sec) { api.setOffset(sec - api.clockMs() / 1000) }
         if status == 426 { NotificationCenter.default.post(name: APIClient.upgradeRequired, object: api) }
         let j = body.flatMap { $0.count <= 4096 ? try? StrictJSON.parse($0) : nil }
@@ -417,7 +417,7 @@ extension Core {
         return try store.db.write { () -> FileFlow.UploadNext? in
             // only the reply of the send's current try counts
             guard var f = try store.file(id), f.dir == .outgoing, f.state == "uploading", task == nil || f.task == task else { return nil }
-            let next = FileFlow.afterUpload(status: status, json: j, tries: f.tries)
+            let next = FileFlow.afterUpload(status: status, json: j, tries: f.tries, retryHeader: retryHeader)
             f.task = nil
             f.status = status
             switch next {

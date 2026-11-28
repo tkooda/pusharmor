@@ -339,8 +339,10 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(FileFlow.afterUpload(status: 0, json: nil, tries: 2), .resubmit(nil))
         XCTAssertEqual(FileFlow.afterUpload(status: 0, json: nil, tries: 3), .final(.failed, nil))
         XCTAssertEqual(FileFlow.afterUpload(status: 401, json: j("{\"error\":\"clock skew\"}"), tries: 3), .final(.failed, nil))
-        XCTAssertEqual(FileFlow.afterUpload(status: 429, json: j("{\"error\":\"rate limited\",\"retry_after\":20}"), tries: 1), .resubmit(20))
-        XCTAssertEqual(FileFlow.afterUpload(status: 429, json: j("{\"error\":\"file quota\",\"retry_after\":120}"), tries: 1),
+        XCTAssertEqual(FileFlow.afterUpload(status: 429, json: j("{\"error\":\"rate limited\"}"), tries: 1, retryHeader: 20), .resubmit(20))
+        // a JSON-only retry_after is not read
+        XCTAssertEqual(FileFlow.afterUpload(status: 429, json: j("{\"error\":\"rate limited\",\"retry_after\":20}"), tries: 1), .resubmit(nil))
+        XCTAssertEqual(FileFlow.afterUpload(status: 429, json: j("{\"error\":\"file quota\"}"), tries: 1, retryHeader: 120),
                        .final(.quota, "You reached your file limit. Try again in 2 minutes"))
         XCTAssertEqual(FileFlow.afterUpload(status: 401, json: j("{\"error\":\"logged out\"}"), tries: 1), .final(.failed, nil))
         XCTAssertEqual(FileFlow.afterUpload(status: 413, json: nil, tries: 1), .final(.tooLarge, nil))
@@ -640,6 +642,25 @@ final class FileTests: XCTestCase {
         try n.core.pruneFiles(dir: dir)
         XCTAssertNil(try n.core.store.file(a.id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: again.path))
+    }
+
+    /// the wait of a 429 file reply is its Retry-After header; a JSON retry_after is not read.
+    func testDownloadWaitIsTheHeaderOnly() throws {
+        let w = FakeWorker(), clock = TestClock()
+        let x = try Device(worker: w, clock: clock, name: "Xdev")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("files-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ref = FileRef(url: Self.ref.url, expires: 4_000_000_000, key: Self.ref.key, name: Self.ref.name, size: 1000,
+                          sha256: Self.ref.sha256)
+        let a = try x.core.store.addFile(Core.receivedFile(ref, historyRowid: 1, now: clock.now))
+        XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 0"))
+        try x.core.fileTaskEnded(a, task: "s 0", status: 429, body: Data("{\"retry_after\":50}".utf8), blobArrived: false)
+        XCTAssertEqual(try x.core.fileCheck(a, dir: dir), .retry(nil))
+        XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 1"))
+        try x.core.fileTaskEnded(a, task: "s 1", status: 429, body: Data("{\"retry_after\":50}".utf8), blobArrived: false,
+                                 retryHeader: 30)
+        XCTAssertEqual(try x.core.fileCheck(a, dir: dir), .retry(30))
     }
 
     func testDownloadAttemptsDamagedAndStorage() throws {

@@ -132,7 +132,7 @@ final class AppModel: ObservableObject {
     /// The file send the send popup shows.
     var sendingFile: Int64?
 
-    var auth: AuthClient { AuthClient(api: core?.api ?? APIClient()) }
+    var auth: AuthClient { AuthClient(api: core?.api ?? APIClient(holds: env.defaults)) }
 
     // MARK: launch
 

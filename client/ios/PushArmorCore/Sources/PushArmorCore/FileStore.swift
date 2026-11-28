@@ -171,13 +171,14 @@ extension Store {
     /// kept bytes is not counted as an attempt, nor is one the app stopped to take it over (`notCounted`),
     /// nor the first run in a row that got 401 "clock skew" (a stale or early PA-Time: signed again).
     public func fileTaskEnded(_ id: Int64, task: String, status: Int, body: Data?, blobArrived: Bool, received: Int64 = 0,
-                              resumable: Bool = false, notCounted: Bool = false) throws {
+                              resumable: Bool = false, notCounted: Bool = false, retryHeader: Int64? = nil) throws {
         try db.write {
             guard var f = try file(id), f.asReceived, f.state == "loading", f.task == task else { return }
             let j = body.flatMap { $0.count <= 4096 ? try? StrictJSON.parse($0) : nil }
             f.status = status
             f.replyError = j?["error"]?.stringValue
-            if case .number(let t)? = j?["retry_after"] { f.retryAfter = FileRef.uint(t) } else { f.retryAfter = nil }
+            // the wait hint is the Retry-After header only
+            f.retryAfter = retryHeader.flatMap { $0 > 0 ? $0 : nil }
             f.task = nil
             let skewFirst = !blobArrived && status == 401 && f.replyError == "clock skew" && f.tries == 0
             f.tries = skewFirst ? 1 : 0

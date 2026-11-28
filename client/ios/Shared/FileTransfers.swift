@@ -136,6 +136,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         var epoch: String?
         /// The app cancelled it to take it over: no attempt is used.
         var takenOver = false
+        /// The Retry-After header of the reply, in seconds.
+        var retryHeader: Int64?
     }
 
     /// Never drops a completion: each one goes to its own new file (held-<uuid>.json, written once,
@@ -197,7 +199,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
             uploadEnded(e, core: core)
         } else {
             try? core.store.fileTaskEnded(e.id, task: e.task, status: e.status, body: e.body, blobArrived: e.arrived,
-                                          received: e.received, resumable: e.resumable, notCounted: e.takenOver)
+                                          received: e.received, resumable: e.resumable, notCounted: e.takenOver,
+                                          retryHeader: e.retryHeader)
         }
     }
 
@@ -324,7 +327,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
             task = s.downloadTask(with: req)
         }
         task.taskDescription = String(id) + (resumed ? Self.resumeMark : "")
-        if let w = wait, w > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: Double(min(w, 3600))) }
+        let w = max(wait ?? 0, holdLeft("GET", url))
+        if w > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: Double(min(w, Int64(APIReply.maxWait)))) }
         guard (try? core.fileDownloadStarts(id, task: Self.taskKey(s, task), manual: manual)) == true else {
             task.cancel()
             return
@@ -507,6 +511,16 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
 
     /// One upload try, signed now, from the blob file.
     func startUpload(_ id: Int64, core: Core, wait: Int64? = nil) {
+        // a send the user starts while the relay server asked to wait fails with that wait named
+        if wait == nil, let f = try? core.store.file(id), let u = URL(string: APIClient.defaultBase.absoluteString + "/v1/file") {
+            let left = holdLeft("POST", u)
+            if left > 0 {
+                let text = Self.sendFailedText(f.name) + "\n" + ErrorCopy.Reason.rateLimited(waitMs: Int(left) * 1000).line
+                try? core.fileSendFailed(id, dir: dir, code: .failed, text: text)
+                report(id, .failed(text))
+                return
+            }
+        }
         guard let req = try? core.fileUploadTry(id), let f = try? core.store.file(id) else {
             try? core.fileSendFailed(id, dir: dir, code: .failed, text: nil)
             if let f = try? core.store.file(id), f.state == "failed" { report(id, .failed(Self.sendFailedText(f.name))) }
@@ -519,7 +533,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         let s = session(sid)
         let task = s.uploadTask(with: r, fromFile: dir.appendingPathComponent(f.blobName))
         task.taskDescription = String(id)
-        if let w = wait, w > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: Double(min(w, 60))) }
+        let w = max(wait ?? 0, holdLeft("POST", req.url))
+        if w > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: Double(min(w, Int64(APIReply.maxWait)))) }
         var g = f
         g.task = Self.taskKey(s, task)
         try? core.store.saveFile(g)
@@ -553,7 +568,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
     private func uploadEnded(_ e: Ended, core: Core) {
         let next: FileFlow.UploadNext?
         do {
-            next = try core.fileUploadEnded(e.id, status: e.status, body: e.body, epoch: e.epoch, task: e.task)
+            next = try core.fileUploadEnded(e.id, status: e.status, body: e.body, epoch: e.epoch, task: e.task,
+                                          retryHeader: e.retryHeader)
         } catch {
             return hold(e)
         }
@@ -590,11 +606,29 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         guard let store = try? env.openStore() else { return hold(e) }
         do {
             try store.fileTaskEnded(e.id, task: e.task, status: e.status, body: e.body, blobArrived: e.arrived,
-                                    received: e.received, resumable: e.resumable, notCounted: e.takenOver)
+                                    received: e.received, resumable: e.resumable, notCounted: e.takenOver,
+                                    retryHeader: e.retryHeader)
         } catch {
             return hold(e)
         }
         if role == .app { withCore { settle(e.id, core: $0, cancelled: cancelled) } }
+    }
+
+    /// Keeps the file host's wait hint (the Retry-After header) for that
+    /// path, shared with the other processes; returns the header's seconds.
+    private func noteHold(_ method: String, _ url: URL?, _ response: URLResponse?, status: Int, body: Data?) -> Int64? {
+        let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+        if let u = url {
+            RetryHold.noteReply(env.defaults, method: method, path: u.path, status: status, body: body, header: header,
+                                nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        }
+        return APIReply.parseRetryHeader(header).map { Int64(min($0, APIReply.maxWait)) }
+    }
+
+    /// Seconds still to wait before a call to this path may go out (0 = none).
+    private func holdLeft(_ method: String, _ url: URL) -> Int64 {
+        Int64(RetryHold.remaining(env.defaults, method: method, path: url.path,
+                                  nowMs: Int64(Date().timeIntervalSince1970 * 1000)) ?? 0)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -612,11 +646,13 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
             body = try? Data(contentsOf: location)
         }
         let k = Self.taskKey(session, downloadTask)
+        let rh = noteHold("GET", downloadTask.originalRequest?.url, downloadTask.response, status: status, body: body)
         lock.lock()
         ended.insert(k)
         lock.unlock()
         downloadEnded(Ended(upload: false, id: id, task: k, status: arrived || !(200 ... 299).contains(status) ? status : 0,
-                            body: body, arrived: arrived, received: 0, resumable: false, epoch: nil), cancelled: false)
+                            body: body, arrived: arrived, received: 0, resumable: false, epoch: nil, retryHeader: rh),
+                      cancelled: false)
     }
 
     /// A delayed download (a retry after a wait) begins: its request is signed again now, so its
@@ -674,8 +710,10 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
                                 received: task.countOfBytesReceived, resumable: resumable, epoch: nil), cancelled: cancelled)
             return
         }
+        let rh = error == nil ? noteHold("POST", task.originalRequest?.url, http, status: http?.statusCode ?? 0, body: reply) : nil
         let e = Ended(upload: true, id: id, task: k, status: error == nil ? (http?.statusCode ?? 0) : 0, body: reply,
-                      arrived: false, received: 0, resumable: false, epoch: http?.value(forHTTPHeaderField: "PA-Epoch"))
+                      arrived: false, received: 0, resumable: false, epoch: http?.value(forHTTPHeaderField: "PA-Epoch"),
+                      retryHeader: rh)
         if withCore({ uploadEnded(e, core: $0) }) == nil { hold(e) }
     }
 

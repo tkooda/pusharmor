@@ -3,8 +3,8 @@ import XCTest
 
 /// error texts: action line, then reason line, exact approved words.
 final class ErrorCopyTests: XCTestCase {
-    func reply(_ status: Int, _ body: String = "{}") -> APIOutcome {
-        .reply(APIReply(status: status, body: Data(body.utf8)))
+    func reply(_ status: Int, _ body: String = "{}", retryAfter: String? = nil) -> APIOutcome {
+        .reply(APIReply(status: status, body: Data(body.utf8), retryAfterHeader: retryAfter))
     }
 
     func testActionLines() {
@@ -86,7 +86,9 @@ final class ErrorCopyTests: XCTestCase {
         XCTAssertEqual(ErrorCopy.reason(from: .network), .unreachable)
         XCTAssertEqual(ErrorCopy.reason(from: reply(503)), .serverDown)
         XCTAssertEqual(ErrorCopy.reason(from: reply(500)), .serverDown)
-        XCTAssertEqual(ErrorCopy.reason(from: reply(429, "{\"retry_after\":42}")), .rateLimited(waitMs: 42_000))
+        XCTAssertEqual(ErrorCopy.reason(from: reply(429, "{}", retryAfter: "42")), .rateLimited(waitMs: 42_000))
+        // a JSON-only retry_after is no longer the wait
+        XCTAssertEqual(ErrorCopy.reason(from: reply(429, "{\"retry_after\":42}")), .rateLimited(waitMs: 60_000))
         XCTAssertEqual(ErrorCopy.reason(from: reply(429)), .rateLimited(waitMs: 60_000))
         XCTAssertEqual(ErrorCopy.reason(from: reply(426)), .tooOld)
         XCTAssertEqual(ErrorCopy.reason(from: reply(413, "{\"error\":\"too large\"}")), .tooLong)

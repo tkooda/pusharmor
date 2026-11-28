@@ -32,7 +32,7 @@ final class NotificationService: UNNotificationServiceExtension {
                     guard let store = try? env.openStore() else { return nil }
                     if let k = keys { return env.makeCore(store: store, keys: k) }
                     // no keys: a core that can only write the drop event row
-                    return Core(store: store, api: APIClient(),
+                    return Core(store: store, api: APIClient(holds: env.defaults),
                                 keys: DeviceKeys(signer: SoftwareSigner(), decryptor: SoftwareDecryptor()), hooks: env)
                 },
                 inbox: env.inbox,

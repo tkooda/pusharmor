@@ -163,6 +163,19 @@ public enum S {
         if s > 60 { let m = (s + 59) / 60; return m == 1 ? "1 minute" : "\(m) minutes" }
         return s == 1 ? "1 second" : "\(s) seconds"
     }
+    /// From this wait on, an error names the local time the wait ends instead of the length.
+    public static let longWaitMs = 3_600_000
+    /// The local time `ms` from `now`: the time of day, with the date when it is not today.
+    public static func localTime(afterMs ms: Int, now: Date = Date(), calendar: Calendar = .current,
+                                 locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        let end = now.addingTimeInterval(Double(ms) / 1000)
+        let f = DateFormatter()
+        f.locale = locale
+        f.timeZone = timeZone
+        f.timeStyle = .short
+        f.dateStyle = calendar.isDate(end, inSameDayAs: now) ? .none : .short
+        return f.string(from: end)
+    }
     /// Send button label: the label alone, or "Send code in 42 seconds" while the countdown runs.
     public static func sendLabel(_ label: String, leftMs: Int) -> String { leftMs > 0 ? label + " in " + wait(ms: leftMs) : label }
     /// Login error text: line 1 the step `a`, line 2 the cause. The id token of a Google or

@@ -798,7 +798,7 @@ final class StateMachineTests: XCTestCase {
         try await pairFully(n, x)
         // orphan o (no pin) and pinned x in the allow set
         try n.core.store.allowAdd([o.id.text, x.id.text])
-        w.script("POST", "/v1/deny/" + o.id.text, 429, "{\"error\":\"rate limited\",\"retry_after\":60}")
+        w.script("POST", "/v1/deny/" + o.id.text, 429, "{\"error\":\"rate limited\"}", retryAfter: "60")
         await n.core.allowReconcile()
         XCTAssertTrue(try n.core.store.allowSet().contains(o.id.text))  // kept on 429
         await n.core.allowReconcile()
@@ -1102,7 +1102,7 @@ final class StateMachineTests: XCTestCase {
         _ = w.take(n.id)                                         // X's approve push is lost
         XCTAssertFalse(try n.core.store.peer(x.id)!.approveVerified)   // "Waiting for X"
         let sentBefore = try n.core.store.peer(x.id)!.approveC
-        w.script("POST", "/v1/approve/" + x.id.text, 429, "{\"error\":\"rate limited\",\"retry_after\":60}")
+        w.script("POST", "/v1/approve/" + x.id.text, 429, "{\"error\":\"rate limited\"}", retryAfter: "60")
         await n.core.resendWaitingApproves()                     // silent on 429
         XCTAssertFalse(try n.core.store.peer(x.id)!.approveVerified)
         await n.core.appOpen(push: nil)                          // same bytes, the Worker returns X's stored approve
@@ -1379,7 +1379,7 @@ final class StateMachineTests: XCTestCase {
     func testPairRetryWaitsForNotBefore() async throws {
         let n = try dev("Ndev"), x = try dev("Xdev")
         await n.core.fetchPeers(force: true)
-        w.script("POST", "/v1/pair/", 429, "{\"error\":\"rate limited\",\"retry_after\":60}")
+        w.script("POST", "/v1/pair/", 429, "{\"error\":\"rate limited\"}", retryAfter: "60")
         let r = try await n.core.startPair(x.id)
         XCTAssertEqual(r, .rateLimited(clock.now + 60))
         clock.now += 30

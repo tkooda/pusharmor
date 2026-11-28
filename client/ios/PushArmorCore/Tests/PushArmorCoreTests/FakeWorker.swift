@@ -28,7 +28,7 @@ final class FakeWorker: HTTPTransport, @unchecked Sendable {
     var maxPatchMap = 0
     var lastHeaders: [String: String] = [:]
     /// Scripted replies: path prefix -> list of (status, body) used once each, before normal handling.
-    var scripted: [(method: String, prefix: String, status: Int, body: String)] = []
+    var scripted: [(method: String, prefix: String, status: Int, body: String, retryAfter: String?)] = []
     var epoch: Int64 = 1761300000
     var offline = false
     /// Stored remove messages handed out by GET /v1/peers: receiver id -> removed id -> sealed message.
@@ -49,9 +49,9 @@ final class FakeWorker: HTTPTransport, @unchecked Sendable {
         return m
     }
 
-    func script(_ method: String, _ prefix: String, _ status: Int, _ body: String) {
+    func script(_ method: String, _ prefix: String, _ status: Int, _ body: String, retryAfter: String? = nil) {
         lock.lock(); defer { lock.unlock() }
-        scripted.append((method, prefix, status, body))
+        scripted.append((method, prefix, status, body, retryAfter))
     }
 
     func count(_ method: String, _ prefix: String) -> Int {
@@ -59,8 +59,10 @@ final class FakeWorker: HTTPTransport, @unchecked Sendable {
         return calls.filter { $0.0 == method && $0.1.hasPrefix(prefix) }.count
     }
 
-    func reply(_ status: Int, _ body: String) -> HTTPResponse {
-        HTTPResponse(status: status, headers: ["PA-Epoch": String(epoch)], body: Data(body.utf8))
+    func reply(_ status: Int, _ body: String, retryAfter: String? = nil) -> HTTPResponse {
+        var h = ["PA-Epoch": String(epoch)]
+        if let r = retryAfter { h["Retry-After"] = r }
+        return HTTPResponse(status: status, headers: h, body: Data(body.utf8))
     }
 
     func perform(method: String, url: URL, headers: [String: String], body: Data, timeout: Double) async throws -> HTTPResponse {
@@ -72,7 +74,7 @@ final class FakeWorker: HTTPTransport, @unchecked Sendable {
         lastHeaders = headers
         if let i = scripted.firstIndex(where: { $0.method == method && path.hasPrefix($0.prefix) }) {
             let s = scripted.remove(at: i)
-            return reply(s.status, s.body)
+            return reply(s.status, s.body, retryAfter: s.retryAfter)
         }
         let j = (try? StrictJSON.parse(body)) ?? .object([])
         // POST /v1/peers: register (keys in body)

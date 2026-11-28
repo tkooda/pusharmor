@@ -101,19 +101,28 @@ public struct APIReply: Sendable {
     public let json: JSONValue?
     public var ok: Bool { (200 ..< 300).contains(status) }
     public var error: String? { json?["error"]?.stringValue }
-    /// Clamped to 0...3600 so a bad relay reply cannot trap a sleep or a clock sum.
-    public var retryAfter: Int? {
-        if case .number(let t)? = json?["retry_after"], let v = Int(t) { return min(max(v, 0), 3600) }
-        return nil
+    /// Clamped to 0...604800 (7 days) so a bad relay reply cannot trap a sleep or a clock sum.
+    /// The wait hint: the Retry-After header only (whole seconds); the JSON body is not read for it.
+    public var retryAfter: Int? { headerRetry.map { min(max($0, 0), APIReply.maxWait) } }
+    public static let maxWait = 604800
+    let headerRetry: Int?
+
+    /// A Retry-After header value in whole seconds; nil when absent or not a plain integer
+    /// (an HTTP date is not used).
+    public static func parseRetryHeader(_ s: String?) -> Int? {
+        guard let t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty,
+              t.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return nil }
+        return Int(t) ?? Int.max
     }
     /// The largest legal Worker reply is GET /v1/peers: at most 256 devices, each under 1500
     /// chars with a name entry of at most 1024 (MAX_NAME_ENTRY), plus "removed", stored under
     /// RM_JSON_MAX (32000 chars): under 420000 bytes in all. A body over this cap (1 MiB) is
     /// not parsed (json nil), like any other malformed reply.
     public static let maxBody = 1048576
-    public init(status: Int, body: Data) {
+    public init(status: Int, body: Data, retryAfterHeader: String? = nil) {
         self.status = status
         self.body = body
+        self.headerRetry = APIReply.parseRetryHeader(retryAfterHeader)
         self.json = body.count <= APIReply.maxBody ? try? StrictJSON.parse(body) : nil
     }
 }
@@ -134,6 +143,44 @@ public enum APIOutcome: Sendable {
     public var isClockSkew: Bool { reply?.status == 401 && reply?.error == "clock skew" }
 }
 
+/// The Worker's wait hint per call path (any method), kept in defaults (the App Group ones, so the app and
+/// the extensions share it, and a later run sees it): no call to that path goes out before it ends.
+public enum RetryHold {
+    static func key(_ method: String, _ path: String) -> String {
+        let p = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+        return "retry_hold:" + p
+    }
+
+    /// Seconds left of the hint for this path, nil when none.
+    public static func remaining(_ d: UserDefaults, method: String, path: String, nowMs: Int64) -> Int? {
+        let k = key(method, path)
+        let until = d.integer(forKey: k)
+        if until == 0 { return nil }
+        if Int64(until) <= nowMs {
+            d.removeObject(forKey: k)
+            return nil
+        }
+        return Int((Int64(until) - nowMs + 999) / 1000)
+    }
+
+    /// Keeps the hint of a reply of any status (status 0 = no reply), from its Retry-After header.
+    public static func noteReply(_ d: UserDefaults, method: String, path: String, status: Int, body: Data?, header: String?,
+                                 nowMs: Int64) {
+        guard status != 0 else { return }
+        if let w = APIReply(status: status, body: body ?? Data(), retryAfterHeader: header).retryAfter {
+            note(d, method: method, path: path, seconds: w, nowMs: nowMs)
+        }
+    }
+
+    /// Keeps a hint of `seconds` from now; a later end already kept stays.
+    public static func note(_ d: UserDefaults, method: String, path: String, seconds: Int, nowMs: Int64) {
+        guard seconds > 0 else { return }
+        let k = key(method, path)
+        let until = nowMs + Int64(min(seconds, APIReply.maxWait)) * 1000
+        if Int64(d.integer(forKey: k)) < until { d.set(Int(until), forKey: k) }
+    }
+}
+
 /// Retries. A 5xx reply or a network error: up to 3 tries in all, 1 s then 3 s apart.
 /// A 429: up to 3 retries, backoff about 0.5 s, 1.5 s, 3 s, 8 s total budget; Retry-After
 /// honored when it fits the budget.
@@ -146,7 +193,10 @@ public enum RetryPolicy {
     public static func delay(retriesDone: Int, status: Int?, retryAfter: Int?, elapsed: Double) -> Double? {
         if status != 429 {
             if let s = status, !(500 ... 599).contains(s) { return nil }
-            return retriesDone < serverDelays.count ? serverDelays[retriesDone] : nil
+            guard retriesDone < serverDelays.count else { return nil }
+            // a wait hint on a 5xx: never try before it ends; one past the budget stops the loop (the hold keeps it)
+            if let ra = retryAfter { return elapsed + Double(ra) <= budget ? max(serverDelays[retriesDone], Double(ra)) : nil }
+            return serverDelays[retriesDone]
         }
         guard retriesDone < delays.count else { return nil }
         var d = delays[retriesDone]
@@ -184,15 +234,18 @@ public final class APIClient: @unchecked Sendable {
     let sleep: @Sendable (Double) async -> Void
     private let lock = NSLock()
     private var _offset: Int64
+    /// Where the Worker's wait hints are kept (nil: not kept).
+    let holds: UserDefaults?
     public var onOffset: (@Sendable (Int64) -> Void)?
 
     public init(base: URL = APIClient.defaultBase, transport: HTTPTransport = URLSessionTransport(), offsetS: Int64 = 0,
-                client: String = APIClient.defaultClient,
+                client: String = APIClient.defaultClient, holds: UserDefaults? = nil,
                 clockMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
                 sleep: @escaping @Sendable (Double) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
         self.base = base
         self.client = client
         self.transport = transport
+        self.holds = holds
         self._offset = APIClient.clampOffset(offsetS)
         self.clockMs = clockMs
         self.sleep = sleep
@@ -238,6 +291,11 @@ public final class APIClient: @unchecked Sendable {
     public func call(_ method: String, _ path: String, body: Data = Data(), auth: Auth, retry: Bool = true,
                      timeout: Double = 15) async -> APIOutcome {
         let start = clockMs()
+        // the Worker asked for a wait on this path and it has not ended: no call goes out
+        if let d = holds, let w = RetryHold.remaining(d, method: method, path: path, nowMs: start) {
+            return .reply(APIReply(status: 429, body: Data("{\"error\":\"rate limited\"}".utf8),
+                                      retryAfterHeader: String(w)))
+        }
         var retries = 0
         while true {
             var headers = ["Content-Type": "application/json", "PA-Client": client]
@@ -263,8 +321,11 @@ public final class APIClient: @unchecked Sendable {
                     setOffset(sec - clockMs() / 1000)
                 }
                 if r.status == 426 { NotificationCenter.default.post(name: APIClient.upgradeRequired, object: self) }
-                reply = APIReply(status: r.status, body: r.body)
+                reply = APIReply(status: r.status, body: r.body, retryAfterHeader: r.headers["retry-after"])
                 status = r.status
+                if let d = holds, let w = reply?.retryAfter {
+                    RetryHold.note(d, method: method, path: path, seconds: w, nowMs: clockMs())
+                }
                 SendProgress.step?(100)
             } catch {
                 status = nil
