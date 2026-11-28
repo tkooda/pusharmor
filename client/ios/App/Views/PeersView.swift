@@ -289,7 +289,12 @@ struct PairingCardView: View {
                         }
                     }
                 }
+                // a tap copies this device's ID; the buttons below keep their own taps
+                .contentShape(Rectangle())
+                .onTapGesture { model.copyDeviceId(p.id.raw) }
                 .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Copies the device ID")
                 Spacer(minLength: 0)
                 if (!p.pinned || again) && entry == nil {
                     // A peer not yet paired (or back under Waiting to pair) has no row under
@@ -501,6 +506,12 @@ struct RejectedSection: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
+                            // a tap copies this device's ID; the Pair button keeps its own tap
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.copyDeviceId(p.id.raw) }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint("Copies the device ID")
                             Button("Pair") { Task { await model.pair(p) } }
                                 .buttonStyle(TonalGreenButtonStyle())
                                 .disabled(model.busy.contains("pair:" + p.id.text))

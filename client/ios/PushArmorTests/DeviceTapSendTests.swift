@@ -22,6 +22,13 @@ final class DeviceTapSendTests: XCTestCase {
         XCTAssertFalse(try source("App/Views/ComposeView.swift").contains("model.sendTo"))
     }
 
+    /// Every device row copies its ID on a tap: the pairing and waiting cards and the rejected rows too.
+    func testEveryDeviceRowCopiesTheIdOnTap() throws {
+        let peers = try source("App/Views/PeersView.swift")
+        XCTAssertEqual(peers.components(separatedBy: ".onTapGesture { model.copyDeviceId(p.id.raw) }").count - 1, 2)
+        XCTAssertEqual(peers.components(separatedBy: ".accessibilityHint(\"Copies the device ID\")").count - 1, 2)
+    }
+
     func testTheCopyPutsThePeerIdOnThePasteboardAndToasts() {
         let model = AppModel()
         let raw = Data([0x10] + [UInt8](repeating: 3, count: 29))
