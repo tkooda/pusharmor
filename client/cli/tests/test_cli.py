@@ -201,9 +201,11 @@ def test_pair_without_an_id_continues_every_request_then_waits_for_more(net, tmp
         time.sleep(0.02)
     assert WAITING % pa.device_id(ida) in err
     assert run(c, "pair", pa.device_id(ida)) == 0  # a new request while a waits
-    end = time.time() + 10
-    while not pa.is_paired(state(a)["peers"].get(idc, {"pinned": False})) and time.time() < end:
+    end, err = time.time() + 10, ""
+    while WAITING % pa.device_id(ida) not in err and time.time() < end:  # a waits again: c is done
+        err += capsys.readouterr().err  # not devices.toml: on Windows a read can block a's write
         time.sleep(0.02)
+    assert WAITING % pa.device_id(ida) in err
     net.stop.set()
     ta.join(30)
     assert codes == {"a": 130}
