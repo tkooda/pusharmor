@@ -3809,7 +3809,7 @@ def cmd_send(cx, args):
         except UnicodeDecodeError:
             raise Fail("The input is not text that PushArmor can send. Check what you pipe in.")
     else:
-        raise Fail("There is no message to send. Give a message, or pipe text into `pusharmor send`.", EXIT_USAGE)
+        raise Fail("There is no message to send. Give a message, or pipe text into: pusharmor send", EXIT_USAGE)
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:

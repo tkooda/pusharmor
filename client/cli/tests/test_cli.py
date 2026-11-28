@@ -2628,7 +2628,7 @@ def test_command_texts_are_the_approved_sentences(net, tmp_path, monkeypatch, ca
     assert err_of(2, "send", "hi") == (
         "error: Unable to send. No device ID was given. Give one or more with -d, for example -d ID or -d ID1,ID2. "
         "Run `pusharmor devices` to see device IDs.\n")
-    assert err_of(2, "send", "-d", PH) == "error: Unable to send. There is no message to send. Give a message, or pipe text into `pusharmor send`.\n"
+    assert err_of(2, "send", "-d", PH) == "error: Unable to send. There is no message to send. Give a message, or pipe text into: pusharmor send\n"
     assert err_of(2, "send", "-d", PH, "   ") == "error: Unable to send. The message is empty.\n"
     assert err_of(1, "send", "--to", "abcdef", "hi") == (
         'error: Unable to send. No device matches "abcdef". Run `pusharmor devices` to see device IDs.\n')
@@ -3936,13 +3936,21 @@ def bare_commands(text):
             if not m.group(1) and text[m.end():m.end() + 1] not in ("", "\n")]
 
 
+def ended_commands(text):
+    """The commands in backticks that are followed by nothing but sentence punctuation."""
+    return [m.group(2) for m in COMMAND.finditer(text)
+            if m.group(1) and m.group(3) and re.match(r"[.,;:!?]*(\n|$)", text[m.end():])]
+
+
 def test_user_text_puts_commands_inside_a_sentence_in_backticks():
     import ast
     with open(pa.__file__, encoding="utf-8") as f:
         tree = ast.parse(f.read())
     docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
     bad = [(n.lineno, s) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-           and id(n) not in docs for s in bare_commands(n.value)]
+           and id(n) not in docs for s in bare_commands(n.value) + ended_commands(n.value)]
     assert bad == []
+    assert ended_commands("Run `pusharmor login`.") == ["pusharmor login"]
+    assert ended_commands("Run `pusharmor login` again.\nRun: pusharmor login") == []
     assert bare_commands("Run pusharmor listen --files DIR, then") == ["pusharmor listen --files DIR"]
     assert bare_commands("Run: `chmod %o %s` to fix it.\nRun: pusharmor pair %s") == []

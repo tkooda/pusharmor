@@ -71,7 +71,7 @@ Run `pusharmor COMMAND --help` for details. Files live in `~/.config/pusharmor`
 (or `$XDG_CONFIG_HOME/pusharmor`, `$PUSHARMOR_CONFIG`, or `--config DIR`).
 On Windows they live in `%APPDATA%\PushArmor` (or `%PUSHARMOR_CONFIG%`, or `--config DIR`).
 
-Do not restore the config directory (the one holding `keys/` and `devices.toml`) from a backup, copy it to another machine, or delete `devices.toml` alone. Your other devices will reject the messages it sends. Instead, run `pusharmor logout` and `pusharmor login`, then pair again with `pusharmor pair`.
+Do not restore the config directory (the one holding `keys/` and `devices.toml`) from a backup, copy it to another machine, or delete `devices.toml` alone. Your other devices will reject the messages it sends. Instead, run `pusharmor logout` and `pusharmor login`, then pair again with: pusharmor pair
 
 ## Exit codes
 
@@ -109,7 +109,7 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
   new ones until Ctrl+C. `pusharmor devices` only lists: it makes no pairing calls, and
   says to run `pusharmor pair` when a device wants to pair.
 - `pusharmor devices` never asks a question and never reads stdin, so scripts can run it.
-  On a logged-out device, the error says to run `pusharmor login`.
+  On a logged-out device, the error says to run: pusharmor login
 - `pusharmor devices` lists this device first, then the devices that want to pair or are
   pairing, then paired, not paired, and rejected ones. Within each, the oldest comes first,
   then by platform and ID.
@@ -118,7 +118,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:
-  `pusharmor delete ID`. On a terminal, `pusharmor delete` now asks which one to remove.
+  pusharmor delete ID
+  On a terminal, `pusharmor delete` now asks which one to remove.
 - A device name over 32 characters is refused with a message that says so.
 - A device with no name reads {UNKNOWN}, without quotes.
 - Long file names in error lines are cut in the middle.
