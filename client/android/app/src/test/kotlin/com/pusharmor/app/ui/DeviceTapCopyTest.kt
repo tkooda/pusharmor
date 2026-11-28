@@ -43,11 +43,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.time.Duration
 
-/** Devices: a tap on a paired device opens Send with only that device picked, and the saved choice stays. */
+/** Devices: a tap on a paired device copies its device ID and shows the brief copied text. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], application = TestApp::class)
-class DeviceTapSendTest {
+class DeviceTapCopyTest {
     // The screen runs on its own recomposer and frame clock, so frames do not depend on what earlier tests left behind.
     private val clock = BroadcastFrameClock()
     private val scope = CoroutineScope(Dispatchers.Main + clock)
@@ -130,69 +130,20 @@ class DeviceTapSendTest {
 
     private fun saved() = runBlocking(Dispatchers.IO) { app.graph.settings.lastSendTo() }
 
-    @Test fun tapOnAPairedDeviceAsksForSendWithIt() {
+    @Test fun tapOnAPairedDeviceCopiesItsIdAndStaysOnDevices() {
         var vmSeen: AppViewModel? = null
-        var opened = 0
-        val (c, v) = show("Phone", { vm -> PeersScreen(vm, onSend = { opened++ }) }) { vmSeen = it }
-        // the card's click (as a screen reader activates it): its own button, which asks Send to open
+        val (c, v) = show("Phone", { vm -> PeersScreen(vm) }) { vmSeen = it }
         val card = generateSequence(nodes(v).first { text(it) == "Phone" }) { it.parent }
             .first { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick) != null }
         assertEquals(androidx.compose.ui.semantics.Role.Button, card.config.getOrNull(SemanticsProperties.Role))
+        assertEquals(UiText.COPY_DEVICE_ID, card.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].label)
         card.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
         frames(v, 5)
-        assertEquals(1, opened)
-        assertEquals(phone, vmSeen!!.sendOneOff.value)
-        close(c)
-    }
-
-    @Test fun sendPicksOnlyTheTappedDeviceAndKeepsTheSavedChoice() {
-        val (c, v) = show("Send to \"Phone\"", { vm -> SendScreen(vm, title = "Send") }) { it.sendOneOff.value = phone }
-        // the remembered choice of both devices is not applied over it
-        frames(v, 30)
-        assertTrue(nodes(v).map(::text).toString(), nodes(v).any { text(it) == "Send to \"Phone\"" })
-        assertFalse(nodes(v).any { text(it) == "Send to 2 devices" })
+        assertEquals("Device ID copied", vmSeen!!.message.value)
+        val clip = (app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip!!
+        assertEquals(UiText.shortDeviceId(phone), clip.getItemAt(0).text.toString())
+        // no Send screen is asked for, and the saved choice is untouched
         assertEquals("$laptop,$phone", saved())
-        close(c)
-    }
-
-    /** The relay server answers every call with [code]; /v1/send reports [word] for the phone. */
-    private fun answer(code: Int, word: String = "sent") {
-        (app as com.pusharmor.app.TestApp).fakeHttp = okhttp3.Interceptor { chain ->
-            val body = if (code == 200 && chain.request().url.encodedPath == "/v1/send") "{\"r\":{\"$phone\":\"$word\"}}" else "{}"
-            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(code).message("x")
-                .body(body.toResponseBody("application/json".toMediaType())).build()
-        }
-    }
-
-    /** Taps Send to "Phone" and waits for the send to end. */
-    private fun sendOneOff(): Pair<org.robolectric.android.controller.ActivityController<ComponentActivity>, AppViewModel> {
-        var vm: AppViewModel? = null
-        val (c, v) = show("Send to \"Phone\"", { m -> SendScreen(m, initial = "hello", title = "Send") }) { vm = it; it.sendOneOff.value = phone }
-        frames(v, 10)
-        val button = generateSequence(nodes(v).first { text(it) == "Send to \"Phone\"" }) { it.parent }
-            .first { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick) != null }
-        button.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
-        val end = System.currentTimeMillis() + 15_000
-        frames(v, 3)
-        while (("send" in vm!!.running.value || vm!!.sendDone.value != null) && System.currentTimeMillis() < end) { Thread.sleep(20); frames(v) }
-        frames(v, 10)
-        return c to vm!!
-    }
-
-    @Test fun failedSendOfAOneOffPickKeepsTheSavedChoice() {
-        answer(500)
-        val (c, _) = sendOneOff()
-        assertEquals("$laptop,$phone", saved())
-        close(c)
-    }
-
-    @Test fun sendOfAOneOffPickThatReachesTheDeviceSavesIt() {
-        answer(200)
-        val (c, _) = sendOneOff()
-        // the choice is saved after the send result: wait for it, so no write is cut off when the screen closes
-        val end = System.currentTimeMillis() + 10_000
-        while (saved() != phone && System.currentTimeMillis() < end) { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle() }
-        assertEquals(phone, saved())
         close(c)
     }
 

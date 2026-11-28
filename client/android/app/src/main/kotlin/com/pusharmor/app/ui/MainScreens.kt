@@ -252,7 +252,7 @@ internal suspend fun devicesScreenOpen(vm: AppViewModel, tick: suspend (Long) ->
 /** Peers screen (section 8): banners, pairing cards, This device, the peer group. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PeersScreen(vm: AppViewModel, onChoosePush: () -> Unit = {}, onSend: () -> Unit = {}) {
+fun PeersScreen(vm: AppViewModel, onChoosePush: () -> Unit = {}) {
     val peers by vm.peers.collectAsState()
     val rows by vm.pairings.collectAsState()
     val highlight by vm.highlight.collectAsState()
@@ -361,7 +361,7 @@ fun PeersScreen(vm: AppViewModel, onChoosePush: () -> Unit = {}, onSend: () -> U
                 if (paired.isNotEmpty()) {
                     item(key = "peers-header") { SectionHeader("Paired devices") }
                     itemsIndexed(paired, key = { _, p -> p.id }) { i, p ->
-                        PeerRow(vm, p, now, p.id == highlight, me?.id, Modifier.padding(top = if (i > 0) 2.dp else 0.dp).groupItem(i, paired.size), onSend = onSend, onDelete = { confirmDelete = p.id }) { confirmRemove = p.id }
+                        PeerRow(vm, p, now, p.id == highlight, me?.id, Modifier.padding(top = if (i > 0) 2.dp else 0.dp).groupItem(i, paired.size), onDelete = { confirmDelete = p.id }) { confirmRemove = p.id }
                     }
                 }
                 // Collapsed at the bottom; Pair on a row ends the rejection and starts pairing.
@@ -686,8 +686,8 @@ private fun BannerRow(text: String, action: String, fault: Boolean, icon: ImageV
 
 /** One peer in the Peers group: icon tile, name, platform, status line, overflow menu; the menu holds the per-device options. */
 @Composable
-private fun PeerRow(vm: AppViewModel, p: Peer, now: Long, highlighted: Boolean, selfId: String?, modifier: Modifier, rejected: Boolean = false,
-                    onSend: (() -> Unit)? = null, onDelete: () -> Unit, onRemove: () -> Unit) {
+private fun PeerRow(vm: AppViewModel, p: Peer, now: Long, highlighted: Boolean, selfId: String?, modifier: Modifier, rejected: Boolean = false, onDelete: () -> Unit, onRemove: () -> Unit) {
+    val context = LocalContext.current
     val x = label(p)
     var menu by remember { mutableStateOf(false) }
     val pairingAgain by vm.pairingAgain.collectAsState()
@@ -712,9 +712,9 @@ private fun PeerRow(vm: AppViewModel, p: Peer, now: Long, highlighted: Boolean, 
     val lines = listOfNotNull(note, stateText)
     Column(modifier.then(if (highlighted) Modifier.background(cs.secondaryContainer) else Modifier)) {
         ListItem(
-            // A paired device that can receive opens Send with only it picked; a greyed one explains why.
-            modifier = Modifier.clickable(enabled = grey || (onSend != null && p.inAll), role = Role.Button) {
-                if (grey) vm.tapGreyed() else { vm.sendOneOff.value = p.id; onSend?.invoke() }
+            // A paired device that can receive copies its ID; a greyed one explains why.
+            modifier = Modifier.clickable(enabled = grey || p.inAll, onClickLabel = if (grey) null else UiText.COPY_DEVICE_ID, role = Role.Button) {
+                if (grey) vm.tapGreyed() else vm.message.value = UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(p.id)))
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = { IconTile(platformIcon(p.platform), dim = grey) },
@@ -1089,27 +1089,11 @@ fun SendScreen(vm: AppViewModel, initial: String = "", preselect: String? = null
     // Only devices that can receive now are sent to and counted: a chosen device that turns logged out,
     // unapproved or leaves All drops out, and so does a preselect that cannot receive.
     val sendTo = UiText.sendable(picked, canReceive)
-    // A device tapped in Devices: only it is picked, this once; the saved choice stays until a send.
-    val oneOff by vm.sendOneOff.collectAsState()
-    var tookOneOff by remember { mutableStateOf(false) }
-    // A send of a one-off pick saves the choice only once it reached a device; [oneOffSave] is the choice it sent.
-    var oneOffPick by rememberSaveable { mutableStateOf(false) }
-    var oneOffSave by rememberSaveable { mutableStateOf<List<String>?>(null) }
-    LaunchedEffect(oneOff) {
-        val id = oneOff ?: return@LaunchedEffect
-        vm.sendOneOff.value = null
-        tookOneOff = true
-        oneOffPick = true
-        restored = true
-        picked.clear()
-        picked.add(id)
-    }
     LaunchedEffect(canReceive) {
         if (!restored && canReceive.isNotEmpty()) {
             restored = true
             // Suspends, never blocks the main thread. A chip tapped meanwhile is not added twice.
             val last = vm.g.settings.lastSendTo()
-            if (tookOneOff) return@LaunchedEffect
             picked.addAll(UiText.rememberedSelection(last, canReceive).filter { it !in picked })
             if (picked.isEmpty() && canReceive.size == 1) picked.add(canReceive[0])
         }
@@ -1224,7 +1208,6 @@ fun SendScreen(vm: AppViewModel, initial: String = "", preselect: String? = null
                 vm.sendDone.collect { r ->
                     if (r != null) {
                         vm.sendDone.value = null
-                        if (r.ok) oneOffSave?.let { ids -> oneOffPick = false; oneOffSave = null; vm.g.settings.saveSendTo(ids) }
                         if (r.ok) { asText = false; text = "" } else result = ((result?.first ?: 0) + 1) to r.text
                         onSent(r)
                     }
@@ -1251,7 +1234,7 @@ fun SendScreen(vm: AppViewModel, initial: String = "", preselect: String? = null
             GreenButton(onClick = {
                 // One send per tap: a second tap while the first is on its way does not send twice.
                 if (AppViewModel.claim(vm.running, "send")) {
-                    if (oneOffPick) oneOffSave = sendTo else scope.launch { vm.g.settings.saveSendTo(sendTo) }
+                    scope.launch { vm.g.settings.saveSendTo(sendTo) }
                     vm.sendStep = 0
                     vm.sendRetry = 0
                     vm.sendNames = sendTo.mapNotNull { id -> peers.firstOrNull { it.id == id } }.map { UiText.distinctLabel(it, listed) }
