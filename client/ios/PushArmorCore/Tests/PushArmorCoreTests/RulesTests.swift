@@ -218,6 +218,13 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(S.trusts(2, trustedBy: 1), "Trusts 2 devices. Trusted by 1.")
     }
 
+    func testDeviceLimitPairsLine() {
+        XCTAssertEqual(S.pairs(0), "Not paired")
+        XCTAssertEqual(S.pairs(1), "Paired with 1 device")
+        XCTAssertEqual(S.pairs(2), "Paired with 2 devices")
+        XCTAssertEqual(S.pairs(255), "Paired with 255 devices")
+    }
+
     func testPeerStatusIconsLabel() {
         XCTAssertEqual(S.peerStatusIcons(sendScreen: true, content: true, lockScreen: false),
                        "Send screen on; content in notifications on; content on lock screen off")

@@ -76,6 +76,10 @@ public enum S {
     public static func trusts(_ n: Int, trustedBy m: Int) -> String {
         "Trusts \(n) \(n == 1 ? "device" : "devices"). Trusted by \(m)."
     }
+    /// Device-limit row: how many devices it is paired with.
+    public static func pairs(_ n: Int) -> String {
+        n == 0 ? "Not paired" : n == 1 ? "Paired with 1 device" : "Paired with \(n) devices"
+    }
     public static func sentTo(_ n: Int, _ m: Int) -> String { "Sent to \(n) of \(m) " + (m == 1 ? "device" : "devices") }
     /// History line for a message that reached its one recipient (F22).
     public static func sentToOne(_ x: String) -> String { "Sent to \"\(x)\"" }
