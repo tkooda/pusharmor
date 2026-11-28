@@ -200,6 +200,13 @@ object UiText {
         else -> Mark.WAIT to "Unconfirmed"
     }
 
+    /** Pairing count of a device-limit row: "Not paired", "Paired with 1 device", "Paired with 3 devices". */
+    fun pairsText(n: Int): String = when (n) {
+        0 -> "Not paired"
+        1 -> "Paired with 1 device"
+        else -> "Paired with $n devices"
+    }
+
     /** Device-limit row: "Trusts 3 devices. Trusted by 1." then "Unreachable." and "Logged out." on their own line when they apply. */
     fun limitRow(approves: Int, approvedBy: Int, reachable: Boolean, loggedOut: Boolean): String {
         val off = listOfNotNull(if (!reachable) "Unreachable." else null, if (loggedOut) "Logged out." else null).joinToString(" ")

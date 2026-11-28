@@ -323,6 +323,13 @@ class UiTextTest {
         assertEquals("30 days", UiText.days(30))
     }
 
+    @Test fun pairsTexts() {
+        assertEquals("Not paired", UiText.pairsText(0))
+        assertEquals("Paired with 1 device", UiText.pairsText(1))
+        assertEquals("Paired with 2 devices", UiText.pairsText(2))
+        assertEquals("Paired with 12 devices", UiText.pairsText(12))
+    }
+
     @Test fun limitOrderFewestPairingsThenOldest() {
         fun p(id: String, approves: Int, approvedBy: Int, created: Long) = com.pusharmor.protocol.engine.ListedPeer(
             id = id, signPub = "", encPub = "", platform = "android", created = created, loggedOut = false, approves = approves,
