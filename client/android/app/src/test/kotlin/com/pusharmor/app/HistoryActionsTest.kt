@@ -59,18 +59,6 @@ class HistoryActionsTest {
         assertTrue(main.contains("saver.launch(messageFileName(h.at))"))
     }
 
-    @Test fun historyDeviceTapCopiesIdAndToasts() {
-        assertEquals("Device ID copied", com.pusharmor.app.ui.UiText.deviceIdCopyResult(true))
-        val main = source("ui/MainScreens.kt")
-        val row = main.substring(main.indexOf("private fun HistoryRow("), main.indexOf("private fun Recipients("))
-        assertTrue(row.contains("UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(id)))"))
-        assertTrue(row.contains("h.peerId?.let(copyId)"))
-        assertTrue(row.contains("ActionActivity.copy(context, UiText.shortDeviceId(id))"))
-        assertTrue(row.contains("if (selecting) Modifier else Modifier.combinedClickable(onClickLabel = UiText.COPY_DEVICE_ID, onLongClick = onSelect)"))
-        assertTrue(row.contains("whoId != null && !selecting) Modifier.combinedClickable(onClickLabel = UiText.COPY_DEVICE_ID, onLongClick = onSelect)"))
-        assertTrue(!row.contains("sendOneOff") && !row.contains("onSend("))
-    }
-
     @Test fun settingsOwnIdRowCopiesAndPencilEdits() {
         val main = source("ui/MainScreens.kt")
         val edit = main.substring(main.indexOf("internal fun NameEditRow("), main.indexOf("/** In-place rename state"))

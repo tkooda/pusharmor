@@ -1547,7 +1547,6 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
     val fileRow = if (file != null) vm.files.rows.collectAsState().value[h.id] else null
     val unread = !h.read && !event
     val results = if (h.direction == "SENT") h.toRow().results else emptyMap()
-    val copyId: (String) -> Unit = { id -> vm.message.value = UiText.deviceIdCopyResult(com.pusharmor.app.notify.ActionActivity.copy(context, UiText.shortDeviceId(id))) }
     val who = h.peerId?.let { nameOf(it) } ?: if (h.direction == "SENT") UiText.sentTitle(results, nameOf) else "Unknown sender"
     val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(h.at))
     val body = when (h.type) {
@@ -1588,14 +1587,11 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
                         Text(body, Modifier.weight(1f).padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                         Text(time, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
-                    if (h.peerId != null) Text(who, if (selecting) Modifier else Modifier.combinedClickable(onClickLabel = UiText.COPY_DEVICE_ID, onLongClick = onSelect) { h.peerId?.let(copyId) },
+                    if (h.peerId != null) Text(who,
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // A single device (sender, or the one recipient) copies its ID; "Sent to N devices" names none.
-                        val whoId = h.peerId ?: results.keys.singleOrNull()
-                        KeepIdText(who, MaterialTheme.typography.bodyMedium.copy(fontWeight = weight, color = cs.onSurfaceVariant),
-                            Modifier.weight(1f).then(if (whoId != null && !selecting) Modifier.combinedClickable(onClickLabel = UiText.COPY_DEVICE_ID, onLongClick = onSelect) { copyId(whoId) } else Modifier))
+                        KeepIdText(who, MaterialTheme.typography.bodyMedium.copy(fontWeight = weight, color = cs.onSurfaceVariant), Modifier.weight(1f))
                         Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                     // A delete still pending on other devices: the text struck through, and where it is left.
@@ -1619,7 +1615,7 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
             }
         }
         // A send to 2 or more devices: the Recipients line just above the actions; it starts closed each time the row opens.
-        if (expanded && !selecting && results.size > 1) Recipients(results, nameOf, copyId)
+        if (expanded && !selecting && results.size > 1) Recipients(results, nameOf)
         if (expanded && !selecting && fileRow?.status == com.pusharmor.app.files.FileUi.Status.Ready) FileActions(vm, fileRow)
         val hc = h.content
         if (expanded && !selecting && hc != null && !unknown && file == null) {
@@ -1657,7 +1653,7 @@ private fun HistoryRow(vm: AppViewModel, h: com.pusharmor.store.HistoryEntity, e
  * per line, each with "Sent" or "Failed". A tap on it toggles only the list; the list goes when the row closes.
  */
 @Composable
-private fun Recipients(results: Map<String, String>, nameOf: (String) -> String, copyId: (String) -> Unit) {
+private fun Recipients(results: Map<String, String>, nameOf: (String) -> String) {
     var open by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium
@@ -1667,7 +1663,7 @@ private fun Recipients(results: Map<String, String>, nameOf: (String) -> String,
             Text(RECIPIENTS, style = style, color = cs.onSurfaceVariant)
             Icon(if (open) PaIcons.ExpandLess else PaIcons.ExpandMore, null, Modifier.padding(start = 4.dp).size(20.dp), tint = cs.onSurfaceVariant)
         }
-        if (open) for ((id, word) in results) Row(Modifier.fillMaxWidth().clickable(onClickLabel = UiText.COPY_DEVICE_ID) { copyId(id) }.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (open) for ((id, word) in results) Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             KeepIdText(nameOf(id), style.copy(color = cs.onSurface), Modifier.weight(1f))
             Text(recipientStatus(word), Modifier.padding(start = 8.dp), style = style, color = cs.onSurfaceVariant)
         }
