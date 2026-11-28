@@ -166,12 +166,12 @@ def test_command_help_texts(capsys, monkeypatch):
     out = help_of("send")
     assert out.startswith("usage: pusharmor send --id ID[,ID...] [--file PATH] [--text] [MESSAGE")
     assert "Send a URL, text, or a file to one or more paired devices.\n" in out and "--to" not in out
-    assert re.search(r"-d( ID)?, --id ID +device ID \(NNN-NNN-NNN\) from pusharmor devices; for several, use commas: ID1,ID2\n", out)
+    assert re.search(r"-d( ID)?, --id ID +device ID \(NNN-NNN-NNN\) from `pusharmor devices`; for several, use commas: ID1,ID2\n", out)
     assert "send this file (up to 100 MB)\n" in out
     assert "--text  " in out and "force sending as plain text, not as any detected URL or phone number\n" in out
     out = help_of("pair")
     assert out.startswith("usage: pusharmor pair [ID]\n")
-    assert re.search(r"\n  ID +device ID \(NNN-NNN-NNN\) from pusharmor devices; none: every device that wants to pair, until Ctrl\+C\n", out)
+    assert re.search(r"\n  ID +device ID \(NNN-NNN-NNN\) from `pusharmor devices`; none: every device that wants to pair, until Ctrl\+C\n", out)
     assert help_of("listen").startswith("usage: pusharmor listen [--json | --tsv | --exec PROG | --quiet] [--files DIR]\n")
     assert "Change the name shown on your other devices for this device.\n" in help_of("rename")
     out = help_of("delete")
@@ -219,7 +219,7 @@ def test_pair_without_an_id_needs_a_terminal(net, tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(sys, "stdin", Stdin(tty=False))
     capsys.readouterr()
     assert run(tmp_path, "pair") == 2
-    assert capsys.readouterr() == ("", "error: Unable to refresh the device list. pusharmor pair needs a terminal "
+    assert capsys.readouterr() == ("", "error: Unable to refresh the device list. `pusharmor pair` needs a terminal "
                                        "to compare the pairing code. Run it in a terminal window.\n")
 
 
@@ -246,7 +246,7 @@ def test_devices_is_safe_in_scripts(net, tmp_path, monkeypatch, capsys):
     lines = out.splitlines()
     assert lines[0].split() == ["ID", "ADDED", "PLATFORM", "STATUS", "NAME"]
     assert [x.split()[0] for x in lines[1:]] == [pa.device_id(idb), pa.device_id(ida)]
-    assert "wants to pair. Run: `pusharmor pair" in err and "Run: `pusharmor pair` to continue" in err
+    assert "wants to pair. Run: pusharmor pair " in err and "Run: `pusharmor pair` to continue" in err
     assert all(x.startswith("info: ") for x in err.splitlines()), err
     for fmt in ("--tsv", "--json"):
         assert run(b, "devices", fmt) == 0
@@ -256,7 +256,7 @@ def test_devices_is_safe_in_scripts(net, tmp_path, monkeypatch, capsys):
         d["reg"] = "logged_out"
     assert run(b, "devices") == pa.EXIT_LOGIN
     assert capsys.readouterr() == ("", "error: Unable to refresh the device list. This device is logged out. "
-                                       "Run: `pusharmor login`\n")
+                                       "Run: pusharmor login\n")
 
 
 def test_devices_makes_no_pairing_call_and_points_to_pair(net, tmp_path, monkeypatch, capsys):
@@ -554,14 +554,14 @@ def test_permissions(tmp_path):
         os.chmod(st.keys_dir, mode)
         with pytest.raises(pa.Fail) as e:
             st.load_keys()
-        assert str(e.value) == "'%s' must not be readable by other users. Run: `chmod 700 '%s'`" % (
+        assert str(e.value) == "'%s' must not be readable by other users. Run: chmod 700 '%s'" % (
             st.keys_dir, st.keys_dir)
     os.chmod(st.keys_dir, 0o700)
     for mode in (0o644, 0o670, 0o602):
         os.chmod(st.key_path, mode)
         with pytest.raises(pa.Fail) as e:
             st.load_keys()
-        assert str(e.value) == "'%s' must not be readable by other users. Run: `chmod 600 '%s'`" % (
+        assert str(e.value) == "'%s' must not be readable by other users. Run: chmod 600 '%s'" % (
             st.key_path, st.key_path)
     os.chmod(st.key_path, 0o600)
     uid = os.getuid()
@@ -569,7 +569,7 @@ def test_permissions(tmp_path):
         mp.setattr(pa.os, "getuid", lambda: uid + 1)
         with pytest.raises(pa.Fail) as e:
             pa.check_private(st.key_path, 0o600)
-    assert str(e.value) == "'%s' belongs to another user. Run: `chown $(id -un) '%s'`" % (st.key_path, st.key_path)
+    assert str(e.value) == "'%s' belongs to another user. Run: chown $(id -un) '%s'" % (st.key_path, st.key_path)
 
 
 def test_version_refused(tmp_path):
@@ -598,7 +598,7 @@ def test_426_update(monkeypatch):
     monkeypatch.setattr(pa, "http_request", lambda *a: (426, {}, b'{"error":"update required"}'))
     with pytest.raises(pa.Fail) as e:
         pa.Api("https://r.example", {"id": "x", "sign": pa.new_key()[0]}).call("GET", "/v1/peers")
-    assert str(e.value) == "This version of PushArmor is too old. Update PushArmor to continue. Update: pipx upgrade pusharmor (or download it from https://pusharmor.com/download)" and e.value.code == 1
+    assert str(e.value) == "This version of PushArmor is too old. Update PushArmor to continue. Update: `pipx upgrade pusharmor` (or download it from https://pusharmor.com/download)" and e.value.code == 1
 
 
 def test_clock_skew_resync(monkeypatch):
@@ -994,7 +994,7 @@ def test_abort_then_decides_the_new_commit(net, tmp_path, monkeypatch, capsys):
     assert e["role"] == "X" and e["c_N"] == pa.b64e(b"d" * 32)
     err = capsys.readouterr().err
     assert 'failed. Run: `pusharmor pair %s` to start again.' % pa.device_id(ida) in err
-    assert "wants to pair. Run: `pusharmor pair %s`" % pa.device_id(ida) in err
+    assert "wants to pair. Run: pusharmor pair %s" % pa.device_id(ida) in err
     # the name is quoted once, never doubled
     assert 'Pairing with {UNKNOWN} failed.' in err and 'info: {UNKNOWN} wants to pair.' in err
     assert '""' not in err
@@ -1245,7 +1245,7 @@ def test_a_commit_sent_again_shows_one_notice_per_run(net, tmp_path, monkeypatch
     capsys.readouterr()
     assert run(b, "devices") == 0
     err = capsys.readouterr().err
-    assert err.count("wants to pair. Run: `pusharmor pair %s`" % pa.device_id(ida)) == 1, err
+    assert err.count("wants to pair. Run: pusharmor pair %s" % pa.device_id(ida)) == 1, err
 
 
 @pytest.mark.parametrize("status, body, slept, code", [
@@ -1320,9 +1320,9 @@ def test_another_device_that_wants_to_pair_is_shown_once(net, tmp_path, monkeypa
     cx.target = "x" * 40
     with cx.store.state(write=False) as d:
         notes = [pa.pair_note(cx, d, ida, '%s wants to pair. Compare the code: pusharmor pair %s'),
-                 pa.pair_note(cx, d, ida, '%s wants to pair. Run: `pusharmor pair %s`')]
+                 pa.pair_note(cx, d, ida, '%s wants to pair. Run: pusharmor pair %s')]
         name = pa.peer_label(d["peers"][ida])
-    assert notes == [("info", '%s also wants to pair. Run: `pusharmor pair %s`' % (q(name), pa.device_id(ida))), None]
+    assert notes == [("info", '%s also wants to pair. Run: pusharmor pair %s' % (q(name), pa.device_id(ida))), None]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="no POSIX modes on Windows")
@@ -1332,7 +1332,7 @@ def test_chmod_hint_quotes_a_path_with_a_space(tmp_path):
     path.chmod(0o777)
     with pytest.raises(pa.Fail) as e:
         pa.check_unshared(str(path), True)
-    assert str(e.value) == "'%s' can be changed by other users. Run: `chmod go-w '%s'`" % (path, path)
+    assert str(e.value) == "'%s' can be changed by other users. Run: chmod go-w '%s'" % (path, path)
 
 
 def test_wipe_removes_temp_files(net, tmp_path, monkeypatch):
@@ -1382,7 +1382,7 @@ def test_group_writable_is_refused_even_with_a_user_private_group(name, members,
         capsys.readouterr()
         assert run(cfg, "send", "-d", PH, "hi") == 1
         assert capsys.readouterr().err == (
-            "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (path, path))
+            "error: Unable to send. '%s' can be changed by other users. Run: chmod go-w '%s'\n" % (path, path))
         path.chmod(0o700 if path == cfg else 0o600)
 
 
@@ -1394,7 +1394,7 @@ def test_saving_keys_checks_the_config_folder(tmp_path):
     k = {"id": pa.b64e(b"i" * 30), "sign": b"s" * 32, "enc": b"e" * 32, "push": b"p" * 32, "auth": b"a" * 16}
     with pytest.raises(pa.Fail) as e:
         pa.Store(str(root)).save_keys(k)
-    assert str(e.value) == "'%s' can be changed by other users. Run: `chmod go-w '%s'`" % (root, root)
+    assert str(e.value) == "'%s' can be changed by other users. Run: chmod go-w '%s'" % (root, root)
     assert not (root / "keys").exists()
 
 
@@ -1444,7 +1444,7 @@ def test_config_folder_and_state_files_others_can_change_are_refused(net, tmp_pa
     cfg.chmod(0o777)
     assert run(cfg, "send", "-d", PH, "hi") == 1
     assert capsys.readouterr().err == (
-        "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (cfg, cfg))
+        "error: Unable to send. '%s' can be changed by other users. Run: chmod go-w '%s'\n" % (cfg, cfg))
     _group(monkeypatch, "me", [])
     cfg.chmod(0o775)  # group-writable, even with the user's own private primary group: refused
     assert run(cfg, "send", "-d", PH, "hi") == 1
@@ -1458,7 +1458,7 @@ def test_config_folder_and_state_files_others_can_change_are_refused(net, tmp_pa
         capsys.readouterr()
         assert run(cfg, "send", "-d", PH, "hi") == 1
         assert capsys.readouterr().err == (
-            "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (path, path))
+            "error: Unable to send. '%s' can be changed by other users. Run: chmod go-w '%s'\n" % (path, path))
         path.chmod(0o644)
     assert run(cfg, "send", "-d", PH, "hi") == 1
 
@@ -1490,7 +1490,7 @@ def test_symlinked_config_folder_files_and_chains_are_followed(net, tmp_path, mo
         (store / name).chmod(0o666)
         capsys.readouterr()
         assert run(top, "send", "-d", PH, "hi") == 1
-        assert capsys.readouterr().err == "error: Unable to send. '%s' can be changed by other users. Run: `chmod go-w '%s'`\n" % (
+        assert capsys.readouterr().err == "error: Unable to send. '%s' can be changed by other users. Run: chmod go-w '%s'\n" % (
             top / name, top / name)
         (store / name).chmod(0o600)
     real.chmod(0o777)
@@ -2408,10 +2408,10 @@ def _offline(*a):
     ((429, {"error": "rate limited", "retry_after": 120}), pa.EXIT_TEMP, "Too many tries. Try again in 2 minutes."),
     ((429, {"error": "rate limited", "retry_after": 30}), pa.EXIT_TEMP, "Too many tries. Try again in 30 seconds."),
     ((426, {"error": "update required"}), pa.EXIT_ERR,
-     "This version of PushArmor is too old. Update PushArmor to continue. Update: pipx upgrade pusharmor (or download it from https://pusharmor.com/download)"),
+     "This version of PushArmor is too old. Update PushArmor to continue. Update: `pipx upgrade pusharmor` (or download it from https://pusharmor.com/download)"),
     ((401, {"error": "clock skew"}), pa.EXIT_ERR,
      "This device's clock is off by more than 5 minutes. Fix the clock and try again."),
-    ((401, {"error": "logged out"}), pa.EXIT_LOGIN, "This device is logged out. Run: `pusharmor login`"),
+    ((401, {"error": "logged out"}), pa.EXIT_LOGIN, "This device is logged out. Run: pusharmor login"),
     ((403, {"error": "banned"}), pa.EXIT_ERR, "This account is blocked."),
     ((502, {"error": "email send failed"}), pa.EXIT_TEMP, "The relay server is not working right now. Try again later."),
     ((400, {"error": "bad x"}), pa.EXIT_ERR,
@@ -2438,7 +2438,7 @@ def test_unknown_device_error_is_one_line(net, tmp_path, monkeypatch, capsys):
 def test_not_logged_in_is_one_line(tmp_path, capsys):
     (tmp_path / "c").mkdir(mode=0o700)
     assert run(tmp_path / "c", "send", "-d", PH, "hi") == pa.EXIT_LOGIN
-    assert capsys.readouterr().err.splitlines() == ["error: Unable to send. This device is not logged in. Run: `pusharmor login`"]
+    assert capsys.readouterr().err.splitlines() == ["error: Unable to send. This device is not logged in. Run: pusharmor login"]
 
 
 @pytest.mark.parametrize("word, line", [
@@ -2628,7 +2628,7 @@ def test_command_texts_are_the_approved_sentences(net, tmp_path, monkeypatch, ca
     assert err_of(2, "send", "hi") == (
         "error: Unable to send. No device ID was given. Give one or more with -d, for example -d ID or -d ID1,ID2. "
         "Run `pusharmor devices` to see device IDs.\n")
-    assert err_of(2, "send", "-d", PH) == "error: Unable to send. There is no message to send. Give a message, or pipe text into pusharmor send.\n"
+    assert err_of(2, "send", "-d", PH) == "error: Unable to send. There is no message to send. Give a message, or pipe text into `pusharmor send`.\n"
     assert err_of(2, "send", "-d", PH, "   ") == "error: Unable to send. The message is empty.\n"
     assert err_of(1, "send", "--to", "abcdef", "hi") == (
         'error: Unable to send. No device matches "abcdef". Run `pusharmor devices` to see device IDs.\n')
@@ -3432,7 +3432,7 @@ def test_listen_without_files_prints_name_size_expires_and_a_line_per_file(net, 
     assert "Type: file\n" in cap.out and "Body: a b.txt\nSize: 10 bytes\nExpires: " in cap.out
     assert "File: not downloaded\n" in cap.out and "--files" not in cap.out
     who = q(pa.peer_label(state(b)["peers"][ida]))
-    line = ('info: Not saved: "%s" from %s. Run pusharmor listen --files DIR, then send the file again '
+    line = ('info: Not saved: "%s" from %s. Run `pusharmor listen --files DIR`, then send the file again '
             "from that device.\n")
     assert cap.err.count(line % ("a b.txt", who)) == 2
     assert cap.err.count(line % (pa.short_name(long.name), who)) == 1 and "..." in pa.short_name(long.name)
@@ -3923,3 +3923,26 @@ def test_send_to_30_devices_reports_the_first_call_when_the_second_fails(capsys)
     with pytest.raises(pa.TempFail):
         pa.post_send(cx, m, {k: k for k in m})
     assert "Sent to 24 of 30 devices." in capsys.readouterr().err
+
+
+# A command inside a sentence is in backticks; only a command that ends the line may be bare.
+COMMAND = re.compile(r"(`?)((?:pusharmor (?:login|logout|devices|pair|send|listen|rename|delete|help)|pipx upgrade "
+                     r"pusharmor|chmod|chown)(?: (?:%[a-z]|[A-Z]+|--?[a-z-]+|\$\([^)]*\)|go-w))*)(`?)")
+
+
+def bare_commands(text):
+    """The commands in text that are not in backticks and do not end a line."""
+    return [m.group(2) for m in COMMAND.finditer(text)
+            if not m.group(1) and text[m.end():m.end() + 1] not in ("", "\n")]
+
+
+def test_user_text_puts_commands_inside_a_sentence_in_backticks():
+    import ast
+    with open(pa.__file__, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    bad = [(n.lineno, s) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+           and id(n) not in docs for s in bare_commands(n.value)]
+    assert bad == []
+    assert bare_commands("Run pusharmor listen --files DIR, then") == ["pusharmor listen --files DIR"]
+    assert bare_commands("Run: `chmod %o %s` to fix it.\nRun: pusharmor pair %s") == []

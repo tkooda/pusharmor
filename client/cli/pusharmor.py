@@ -1165,14 +1165,14 @@ LISTEN_REPORT_S = 86400
 FETCH_GAP_S = 60
 PLATFORMS = {"android": "Android", "ios": "iOS", "chrome": "Chrome", "firefox": "Firefox", "cli": "CLI"}
 REC_KEYS = ("from", "name", "platform", "type", "body", "date", "file")
-NOT_LOGGED_IN = "This device is not logged in. Run: `pusharmor login`"
-LOGGED_OUT = "This device is logged out. Run: `pusharmor login`"
+NOT_LOGGED_IN = "This device is not logged in. Run: pusharmor login"
+LOGGED_OUT = "This device is logged out. Run: pusharmor login"
 REMOVED = "This device was removed from the account. Log in again."
 CERT_BAD = "The relay server's certificate could not be verified. Check this device's date and time, proxy, and CA certificates."
 UNREACHABLE = "The relay server could not be reached. Check your internet connection and try again."
 SERVER_DOWN = "The relay server is not working right now. Try again later."
 TOO_OLD = ("This version of PushArmor is too old. " + UPDATE_REQUIRED + " "
-    "Update: pipx upgrade pusharmor (or download it from https://pusharmor.com/download)")
+    "Update: `pipx upgrade pusharmor` (or download it from https://pusharmor.com/download)")
 CLOCK_OFF = "This device's clock is off by more than 5 minutes. Fix the clock and try again."
 REFUSED = "The relay server refused the request (HTTP %d)."
 BAD_LINK = "The login link is not valid. Request a new code and try again."
@@ -1535,8 +1535,8 @@ def check_private(path, want):
         return
     q = quoted_path(path)
     if st.st_uid != os.getuid():
-        raise Fail("%s belongs to another user. Run: `chown $(id -un) %s`" % (q, q))
-    raise Fail("%s must not be readable by other users. Run: `chmod %o %s`" % (q, want, q))
+        raise Fail("%s belongs to another user. Run: chown $(id -un) %s" % (q, q))
+    raise Fail("%s must not be readable by other users. Run: chmod %o %s" % (q, want, q))
 
 
 def check_unshared(path, folder):
@@ -1549,7 +1549,7 @@ def check_unshared(path, folder):
         return
     mode = stat.S_IMODE(st.st_mode)
     if mode & 0o022:
-        raise Fail("%s can be changed by other users. Run: `chmod go-w %s`" % (quoted_path(path), quoted_path(path)))
+        raise Fail("%s can be changed by other users. Run: chmod go-w %s" % (quoted_path(path), quoted_path(path)))
 
 
 def quoted_path(path):
@@ -2510,7 +2510,7 @@ def pair_note(cx, d, x, text):
         if x in cx.also:
             return None
         cx.also.add(x)
-        text = '%s also wants to pair. Run: `pusharmor pair %s`'
+        text = '%s also wants to pair. Run: pusharmor pair %s'
     return ("info", text % (said(d, x), device_id(x)))
 
 
@@ -2549,12 +2549,12 @@ def on_commit(cx, frm, c_n, listed):
         if asks and frm in cx.told:
             pass  # a pairing request shows once per run, however often it comes
         elif notice in ("commit", "represent"):
-            notes.append(pair_note(cx, d, frm, '%s wants to pair. Run: `pusharmor pair %s`'))
+            notes.append(pair_note(cx, d, frm, '%s wants to pair. Run: pusharmor pair %s'))
         elif notice == "crossing":
             notes.append(pair_note(cx, d, frm, 'Pairing with %s is in progress. (%s)'))
             again = e["msg"]  # X may never have got this device's commit: send the stored one again
         elif notice == "half_state":
-            notes.append(pair_note(cx, d, frm, '%s wants to pair again. Run: `pusharmor pair %s`'))
+            notes.append(pair_note(cx, d, frm, '%s wants to pair again. Run: pusharmor pair %s'))
         else:
             notes.append(("warning", UNREADABLE))
         if asks:
@@ -3202,7 +3202,7 @@ def run_exec(prog, rec):
 
 def cmd_login(cx, args):
     if not stdin_tty():
-        raise Fail("pusharmor login needs a terminal. Run it in a terminal window.", EXIT_USAGE)
+        raise Fail("`pusharmor login` needs a terminal. Run it in a terminal window.", EXIT_USAGE)
     cx.setup(need_keys=False)
     purpose = "r"
     if cx.store.has_keys():
@@ -3261,7 +3261,7 @@ def cmd_login(cx, args):
                 raise Fail(str(e))
     with cx.store.state(write=False) as d:
         name = name_display(d["name"])
-    note('Logged in. This device is named "%s". Next: run pusharmor devices to see your devices.' % name)
+    note('Logged in. This device is named "%s". Next: run `pusharmor devices` to see your devices.' % name)
     return EXIT_OK
 
 
@@ -3576,7 +3576,7 @@ def cmd_devices(cx, args):
 def cmd_pair(cx, args):
     cx.need()
     if not stdin_tty():
-        raise Fail("pusharmor pair needs a terminal to compare the pairing code. Run it in a terminal window.",
+        raise Fail("`pusharmor pair` needs a terminal to compare the pairing code. Run it in a terminal window.",
                    EXIT_USAGE)
     cx.mode = "pair"
     cx.refresh()
@@ -3730,7 +3730,7 @@ def cmd_listen(cx, args):
                 log("warning", str(e))
         if rec["type"] == "file" and folder is None:
             who = rec["name"] if rec["name"] == UNKNOWN_NAME else '"%s"' % rec["name"]
-            log("info", 'Not saved: "%s" from %s. Run pusharmor listen --files DIR, then send the file again '
+            log("info", 'Not saved: "%s" from %s. Run `pusharmor listen --files DIR`, then send the file again '
                 "from that device." % (short_name(rec["body"]), who))
         if args.exec:
             return run_exec(args.exec, rec)
@@ -3809,7 +3809,7 @@ def cmd_send(cx, args):
         except UnicodeDecodeError:
             raise Fail("The input is not text that PushArmor can send. Check what you pipe in.")
     else:
-        raise Fail("There is no message to send. Give a message, or pipe text into pusharmor send.", EXIT_USAGE)
+        raise Fail("There is no message to send. Give a message, or pipe text into `pusharmor send`.", EXIT_USAGE)
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
@@ -3988,13 +3988,13 @@ COMMANDS = {
                 [(("--json",), {"action": "store_true", "help": "one JSON object per line"}),
                  (("--tsv",), {"action": "store_true", "help": "tab-separated lines"})]),
     "pair": (cmd_pair, "Pair with a device (compare the code, then confirm or reject).",
-             [(("id",), {"nargs": "?", "metavar": "ID", "help": "device ID (NNN-NNN-NNN) from pusharmor devices; "
+             [(("id",), {"nargs": "?", "metavar": "ID", "help": "device ID (NNN-NNN-NNN) from `pusharmor devices`; "
                                                             "none: every device that wants to pair, until Ctrl+C"})]),
     "send": (cmd_send, "Send a URL, text, or a file to one or more paired devices.",
              [(("message",), {"nargs": "*", "metavar": "MESSAGE", "help": "text to send; - or none reads stdin"}),
               (("-f", "--file"), {"metavar": "PATH", "help": "send this file (up to 100 MB)"}),
               (("-d", "--id"), {"dest": "to", "action": "append", "metavar": "ID",
-                                "help": "device ID (NNN-NNN-NNN) from pusharmor devices; for several, "
+                                "help": "device ID (NNN-NNN-NNN) from `pusharmor devices`; for several, "
                                         "use commas: ID1,ID2"}),
               (("--to",), {"dest": "to", "action": "append", "help": argparse.SUPPRESS}),
               (("--text",), {"action": "store_true",
