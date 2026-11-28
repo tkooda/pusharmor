@@ -63,12 +63,19 @@ class Devices25Test {
         assertEquals(25, r.accepted.values.single().size)
     }
 
-    @Test fun pairingsFrom24DevicesAtOnceStayOpenAndThe25thIsDropped() {
-        assertEquals(24, PairDecide.MAX_OPEN_ENTRIES)
-        val senders = (1..25).map { w.add("S$it") }
+    @Test fun pairingsFrom255DevicesAtOnceStayOpenAndThe256thIsDropped() {
+        assertEquals(255, PairDecide.MAX_OPEN_ENTRIES)
+        val senders = (1..256).map { w.add("S$it") }
         n.fetch()
         for (s in senders) { s.fetch(); s.pairing.tapPair(n.id, t0); s.runPairSends(t0); n.deliver(t0) }
-        assertEquals(senders.take(24).map { it.id }.toSet(), n.store.pairings().map { it.peerId }.toSet())
+        assertEquals(senders.take(255).map { it.id }.toSet(), n.store.pairings().map { it.peerId }.toSet())
         assertEquals(PairDecide.CAP, n.store.capTimestamps().size) // the automatic reply cap still holds
+    }
+
+    @Test fun pairingsFrom30DevicesAtOnceAreAllKept() {
+        val senders = (1..30).map { w.add("T$it") }
+        n.fetch()
+        for (s in senders) { s.fetch(); s.pairing.tapPair(n.id, t0); s.runPairSends(t0); n.deliver(t0) }
+        assertEquals(senders.map { it.id }.toSet(), n.store.pairings().map { it.peerId }.toSet())
     }
 }
