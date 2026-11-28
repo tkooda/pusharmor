@@ -38,19 +38,24 @@ extension Core {
     func sendContent(_ mc: MessageContent, rowType: String, rowContent: String, msgId: String, to recipients: [PeerId],
                      allCount: Int) async throws -> SendReport {
         guard !recipients.isEmpty else { throw SendError.noRecipients }
-        let out = try await signedWithMessages("POST", "/v1/send") {
-            var m: [PeerId: String] = [:]
-            for id in recipients { m[id] = try buildMessage(to: id, msgId: msgId) { _ in mc } }
-            SendProgress.step?(SendProgress.encrypted)
-            return JOut.obj([("v", .int(1)), ("m", JOut.messages(m))]).data
-        }
-        guard let r = out.reply, r.ok else {
-            if out.isClockSkew { throw SendError.clockOff }
-            throw SendError.rejected(ErrorCopy.reason(from: out))
-        }
+        // at most maxSendTargets devices per call; a later call that fails leaves its devices "failed"
         var results: [String: String] = [:]
-        if let rm = r.json?["r"]?.objectMembers {
-            for (k, v) in rm { results[k] = v.stringValue ?? "failed" }
+        for start in stride(from: 0, to: recipients.count, by: Core.maxSendTargets) {
+            let chunk = recipients[start ..< min(start + Core.maxSendTargets, recipients.count)]
+            let out = try await signedWithMessages("POST", "/v1/send") {
+                var m: [PeerId: String] = [:]
+                for id in chunk { m[id] = try buildMessage(to: id, msgId: msgId) { _ in mc } }
+                SendProgress.step?(SendProgress.encrypted)
+                return JOut.obj([("v", .int(1)), ("m", JOut.messages(m))]).data
+            }
+            guard let r = out.reply, r.ok else {
+                if start > 0 { break }
+                if out.isClockSkew { throw SendError.clockOff }
+                throw SendError.rejected(ErrorCopy.reason(from: out))
+            }
+            if let rm = r.json?["r"]?.objectMembers {
+                for (k, v) in rm { results[k] = v.stringValue ?? "failed" }
+            }
         }
         var sent = 0
         var lines: [String] = []

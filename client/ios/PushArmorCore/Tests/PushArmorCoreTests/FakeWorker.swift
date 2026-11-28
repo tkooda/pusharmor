@@ -24,6 +24,8 @@ final class FakeWorker: HTTPTransport, @unchecked Sendable {
     var rows: [String: Row] = [:]
     var inbox: [String: [String]] = [:]
     var calls: [(String, String)] = []
+    /// the largest name or m map of any rename PATCH so far
+    var maxPatchMap = 0
     var lastHeaders: [String: String] = [:]
     /// Scripted replies: path prefix -> list of (status, body) used once each, before normal handling.
     var scripted: [(method: String, prefix: String, status: Int, body: String)] = []
@@ -168,9 +170,10 @@ final class FakeWorker: HTTPTransport, @unchecked Sendable {
             return reply(200, "{\"r\":{}}")
         case ("PATCH", "peers"):
             if j["push"] != nil { return reply(200, "{}") }
-            if let missing = allowCovered(j["m"]) {
-                return reply(400, JOut.obj([("error", .str("messages missing")), ("ids", .arr(missing.map { .str($0) }))]).text)
-            }
+            // like the Worker: each map holds at most 24 entries and need not cover the allow set
+            let mapCount = max(j["m"]?.objectMembers?.count ?? 0, j["name"]?.objectMembers?.count ?? 0)
+            maxPatchMap = max(maxPatchMap, mapCount)
+            if mapCount > 24 { return reply(400, "{\"error\":\"bad request\"}") }
             for (k, v) in j["name"]?.objectMembers ?? [] where me.allow[k] != nil { me.name[k] = v.stringValue }
             rows[idT] = me
             for (k, v) in j["m"]?.objectMembers ?? [] where rows[k] != nil { relay(k, v.stringValue!) }

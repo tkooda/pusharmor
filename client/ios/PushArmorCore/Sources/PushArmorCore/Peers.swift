@@ -309,17 +309,33 @@ extension Core {
                 try store.setMe("name_rev", .int(old.nameRev))
             }
         }
-        let out: APIOutcome
+        var out: APIOutcome = .network
         do {
-            out = try await signedWithMessages("PATCH", "/v1/peers/" + me.text) {
-                var names: [PeerId: String] = [:]
-                let msgs = try allowMessages { id, n in
-                    guard let p = try store.peer(id), let pid = p.pairingId, let enc = p.encPub else { throw CoreError.notPinned }
-                    let f = try NameEntry.make(name: name, n: n, owner: me, recipient: id, pairingId: pid, signer: keys.signer)
-                    names[id] = try NameEntry.seal(f, recipient: id, recipientEncPub: enc)
-                    return .rename(f)
+            // the Worker takes at most maxSendTargets entries per map: one PATCH per chunk of devices
+            var ids: [String] = []
+            for t in try store.allowSet() {
+                guard let id = PeerId(text: t), let p = try store.peer(id), p.pinned else { continue }
+                ids.append(t)
+            }
+            let chunks: [[String]] = ids.isEmpty ? [[]] : stride(from: 0, to: ids.count, by: Core.maxSendTargets).map {
+                Array(ids[$0 ..< min($0 + Core.maxSendTargets, ids.count)])
+            }
+            for chunk in chunks {
+                out = try await signedWithMessages("PATCH", "/v1/peers/" + me.text) {
+                    var names: [PeerId: String] = [:]
+                    var msgs: [PeerId: String] = [:]
+                    for t in chunk {
+                        guard let id = PeerId(text: t), let p = try store.peer(id), p.pinned else { continue }
+                        msgs[id] = try buildMessage(to: id) { n in
+                            guard let pid = p.pairingId, let enc = p.encPub else { throw CoreError.notPinned }
+                            let f = try NameEntry.make(name: name, n: n, owner: me, recipient: id, pairingId: pid, signer: keys.signer)
+                            names[id] = try NameEntry.seal(f, recipient: id, recipientEncPub: enc)
+                            return .rename(f)
+                        }
+                    }
+                    return JOut.obj([("name", JOut.messages(names)), ("m", JOut.messages(msgs))]).data
                 }
-                return JOut.obj([("name", JOut.messages(names)), ("m", JOut.messages(msgs))]).data
+                if out.reply?.ok != true { break }
             }
         } catch {
             restore()
