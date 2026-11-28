@@ -22,6 +22,7 @@ import com.pusharmor.app.data.Settings
 import com.pusharmor.app.push.PushDispatcher
 import com.pusharmor.protocol.Countdown
 import com.pusharmor.protocol.engine.PairingEngine
+import com.pusharmor.protocol.engine.PairingRow
 import java.util.concurrent.TimeUnit
 
 /** WorkManager only (section 10): pair sends, coalesced GET /peers, reconcile, token PATCH, daily local purge. */
@@ -92,6 +93,15 @@ object Work {
 }
 
 class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    companion object {
+        /** Server or network errors give up on this run: the 30 s doubling backoff before it sums to about 63 min (an hour cap). */
+        const val RETRY_TRIES = 7
+
+        /** RETRY: give up (row gone, pairing timed out, or [RETRY_TRIES] runs failed) instead of Result.retry(). */
+        fun exhausted(row: PairingRow?, now: Long, runAttemptCount: Int): Boolean =
+            row == null || Countdown.expired(row.startedAt, now) || runAttemptCount >= RETRY_TRIES
+    }
+
     override suspend fun doWork(): Result {
         val g = (applicationContext as PaApp).graph
         val peer = inputData.getString("peer") ?: return Result.success()
@@ -102,7 +112,7 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             PairingEngine.SendStep.DONE -> Result.success()
             PairingEngine.SendStep.RETRY -> {
                 val row = g.store.pairing(peer)
-                if (row == null || Countdown.expired(row.startedAt, now) || runAttemptCount > 20) { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError); Result.success() } else Result.retry()
+                if (exhausted(row, now, runAttemptCount)) { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError); Result.success() } else Result.retry()
             }
             PairingEngine.SendStep.WAIT_UNTIL -> {
                 // never sooner than retry_after: the floor is the stored not-before
