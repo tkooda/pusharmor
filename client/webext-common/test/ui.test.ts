@@ -327,6 +327,13 @@ test("copy: device limit rows read as sentences; desktop says Click; status line
   assert.equal(T.newerVersion, "A device uses a newer version. Update PushArmor");
 });
 
+test("Device limit: pairing count wording", async () => {
+  const { pairsText } = await import("../src/ui/page.ts");
+  assert.equal(pairsText(0), "Not paired");
+  assert.equal(pairsText(1), "Paired with 1 device");
+  assert.equal(pairsText(2), "Paired with 2 devices");
+});
+
 test("Device limit: rows sort by fewest pairings, then oldest added", async () => {
   const { sortLimitPeers } = await import("../src/ui/page.ts");
   const p = (id: string, approves: number, approved_by: number, created: number) => ({ id, platform: "android", created, approves, approved_by, reachable: true, logged_out: false });

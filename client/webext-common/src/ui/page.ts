@@ -512,6 +512,9 @@ interface LimitPeer {
 
 const devices = (n: number): string => n + (n === 1 ? " device" : " devices");
 
+/** Device limit row pairing count text. */
+export const pairsText = (n: number): string => (n === 0 ? "Not paired" : "Paired with " + devices(n));
+
 /** Device limit row, the lines under the platform: ID, Added (local date), Trusts, then Unreachable. and Logged out. when they apply. */
 export function limitLines(p: LimitPeer): string[] {
   const raw = b64urlTryDecode(p.id);
