@@ -1963,6 +1963,11 @@ def test_choose_evict_lists_fewest_pairings_then_oldest(monkeypatch, capsys):
     assert lines[1] == "  1  %s  iOS  added %s" % (pa.device_id("D" * 40), pa.local_date(400))
 
 
+def test_pairs_text():
+    assert pa.pairs_text(0) == "(pairs: 0)"
+    assert pa.pairs_text(7) == "(pairs: 7)"
+
+
 def test_choose_evict_ignores_unicode_digits(monkeypatch, capsys):
     rows = [{"id": "A" * 40, "platform": "ios", "created": 10}]
     monkeypatch.setattr(pa, "ask", lambda prompt="": "\u00b2 \u0663")

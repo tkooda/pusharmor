@@ -3321,6 +3321,10 @@ def undo_register(cx):
         os.unlink(cx.store.key_path)
 
 
+def pairs_text(count):
+    return "(pairs: %d)" % count
+
+
 def choose_evict(peers):
     rows = [p for p in (peers if isinstance(peers, list) else [])
             if isinstance(p, dict) and isinstance(p.get("id"), str) and len(p["id"]) == 40 and b64ok(p["id"])]
