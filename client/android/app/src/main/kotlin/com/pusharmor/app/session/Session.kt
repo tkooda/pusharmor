@@ -52,8 +52,6 @@ class Session(private val g: Graph) {
         const val DELETED = "The account was deleted on another device."
         const val NO_GOOGLE_PUSH = "This build has no Google push. Install a UnifiedPush app or reinstall from Play."
         const val REFRESH_GREY_MS = 10_000L
-        /** Tries of the push address PATCH work before the cannot-receive card says why it failed (30 s backoff, doubled). */
-        const val PATCH_TRIES = 10
         private val BAD_ID = ApiResult.Http(401, "bad id")
         /** An account id: the first 12 characters of a device id. */
         const val ACCOUNT_LEN = 12

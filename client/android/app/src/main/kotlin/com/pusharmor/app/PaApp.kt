@@ -74,6 +74,7 @@ class Graph(val app: PaApp) {
     val store = RoomLocalStore(db)
     val dao = store.dao
     val settings = Settings(app, dao)
+    val hints = com.pusharmor.app.data.SettingsHints(settings)
     val notifier = Notifier(app, settings, dao)
     val push = PushFlavor.create(app)
     val slots = Slots(db)
@@ -105,7 +106,7 @@ class Graph(val app: PaApp) {
         http = if (BuildConfig.SCREENSHOT_MODE) ScreenshotMode.guard(app.httpClient()) else app.httpClient(), sleep = app::retrySleep,
         onAuthState = ::onAuthState, paClient = "android/${BuildConfig.VERSION_NAME}",
         onUpdateRequired = { settings.markUpdateRequired(BuildConfig.VERSION_NAME) },
-        onPushMissing = { settings.set(Settings.K.PUSH_MISSING, true) })
+        onPushMissing = { settings.set(Settings.K.PUSH_MISSING, true) }, hints = hints)
 
     /** Received files in app-private storage. */
     val fileStore by lazy { FileStore(java.io.File(app.filesDir, "files")) }
@@ -115,7 +116,7 @@ class Graph(val app: PaApp) {
         FileClient({ keysOrNull ?: error("no keys") }, { dao.self()?.id }, offset, BuildConfig.API_BASE.toHttpUrl(),
             http = if (BuildConfig.SCREENSHOT_MODE) ScreenshotMode.guard(app.fileHttpClient()) else app.fileHttpClient(),
             sleep = app::retrySleep, paClient = "android/${BuildConfig.VERSION_NAME}",
-            onAuthState = { onAuthState(it) }, onUpdateRequired = { settings.markUpdateRequired(BuildConfig.VERSION_NAME) })
+            onAuthState = { onAuthState(it) }, onUpdateRequired = { settings.markUpdateRequired(BuildConfig.VERSION_NAME) }, hints = hints)
     }
 
     val fileDownload by lazy { FileDownload(fileStore, fileClient::fetch) }

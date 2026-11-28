@@ -39,6 +39,25 @@ private val Context.ds by preferencesDataStore("settings", corruptionHandler = R
     preferencesOf(Settings.K.SIGN_IN_KEYS to true, Settings.K.SETTINGS_RESET to true)
 })
 
+/** Retry-After hints in the settings file, so a later run or process still waits. Times are local clock ms. */
+class SettingsHints(private val load: (String) -> Long, private val save: (String, Long) -> Unit, private val clock: () -> Long = System::currentTimeMillis) : com.pusharmor.net.WaitHints {
+    constructor(s: Settings) : this({ (s.get(longPreferencesKey(it)) ?: 0) }, { k, v -> s.set(longPreferencesKey(k), v) })
+
+    /** The largest hold met by calls of this thread inside [scoped]: a stored hold that stopped a call, or a hint a reply set. */
+    private val seen = ThreadLocal<Long>()
+
+    private fun note(untilMs: Long) { if (seen.get() != null) seen.set(maxOf(seen.get(), untilMs)) }
+
+    override fun until(key: String): Long = load("wait:$key").also { if (it > clock()) note(it) }
+    override fun set(key: String, untilMs: Long) { save("wait:$key", untilMs); note(untilMs) }
+
+    /** Runs [block] (blocking calls on this thread) and returns its result with the largest hold its own calls met, 0 if none. */
+    fun <T> scoped(block: () -> T): Pair<T, Long> {
+        seen.set(0L)
+        try { val r = block(); return r to seen.get() } finally { seen.remove() }
+    }
+}
+
 /**
  * DataStore preferences (section 8 list) plus small app state. The security state in [IN_DB] is kept in the
  * database instead, which shows the data screen on damage: a damaged settings file never resets it.

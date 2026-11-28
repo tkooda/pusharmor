@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
@@ -28,7 +29,40 @@ import java.util.concurrent.TimeUnit
 /** WorkManager only (section 10): pair sends, coalesced GET /peers, reconcile, token PATCH, daily local purge. */
 object Work {
     const val FETCH_WINDOW_MS = 60_000L
+    /** A background retry waits 30 s, doubling each time up to 1 hour, and never less than the stored Retry-After. */
+    const val RETRY_START_MS = 30_000L
+    const val RETRY_MAX_MS = 3_600_000L
+    /** Time from the first failure after which a background retry stops (the next app open, user action, or push starts it again). */
+    const val GIVE_UP_MS = 3_600_000L
+    const val PATCH_GIVE_UP_MS = 24 * 3_600_000L
+    const val LOGOUT_GIVE_UP_MS = 7 * 24 * 3_600_000L
     private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+    fun backoffMs(n: Int): Long = minOf(RETRY_START_MS shl minOf(n, 7), RETRY_MAX_MS)
+
+    /** The next run of a failed job: [first] is its first failure (0 = this one), [n] the runs so far. null = stop. */
+    class Next(val first: Long, val n: Int, val delayMs: Long)
+
+    fun next(first: Long, n: Int, now: Long, hintUntil: Long, limitMs: Long): Next? {
+        val f = if (first == 0L) now else first
+        if (now - f >= limitMs) return null
+        return Next(f, n + 1, maxOf(backoffMs(n), hintUntil - now))
+    }
+
+    /** Time since the first failure of this job, 0 on its first run. */
+    fun elapsedMs(input: Data, now: Long): Long = input.getLong("first", 0).let { if (it == 0L) 0 else now - it }
+
+    /** After a failed run: queue the same unique job again with a delay, or stop when [limitMs] from the first failure has passed. */
+    inline fun <reified W : ListenableWorker> again(context: Context, name: String, input: Data, limitMs: Long, hintUntil: Long): ListenableWorker.Result {
+        next(input.getLong("first", 0), input.getInt("n", 0), System.currentTimeMillis(), hintUntil, limitMs)?.let {
+            WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<W>().setConstraints(netConstraints).setInitialDelay(it.delayMs, TimeUnit.MILLISECONDS)
+                    .setInputData(workDataOf("first" to it.first, "n" to it.n)).build())
+        }
+        return ListenableWorker.Result.success()
+    }
+
+    val netConstraints: Constraints get() = net
 
     /** Unique "pair-send-$peer"; taps and the Peers-open re-enqueue use REPLACE. */
     fun pairSend(context: Context, peerId: String, replace: Boolean, delayMs: Long = 0, since: Long = 0) {
@@ -50,12 +84,12 @@ object Work {
 
     fun reconcile(context: Context) {
         WorkManager.getInstance(context).enqueueUniqueWork("allow-reconcile", ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<ReconcileWorker>().setConstraints(net).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
+            OneTimeWorkRequestBuilder<ReconcileWorker>().setConstraints(net).build())
     }
 
     fun patchPush(context: Context) {
         WorkManager.getInstance(context).enqueueUniqueWork("push-patch", ExistingWorkPolicy.REPLACE,
-            OneTimeWorkRequestBuilder<PushPatchWorker>().setConstraints(net).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
+            OneTimeWorkRequestBuilder<PushPatchWorker>().setConstraints(net).build())
     }
 
     /**
@@ -80,7 +114,7 @@ object Work {
     /** unique "logout"; a new Log out tap or app open runs it now (REPLACE). */
     fun logout(context: Context) {
         WorkManager.getInstance(context).enqueueUniqueWork("logout", ExistingWorkPolicy.REPLACE,
-            OneTimeWorkRequestBuilder<LogoutWorker>().setConstraints(net).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
+            OneTimeWorkRequestBuilder<LogoutWorker>().setConstraints(net).build())
     }
 
     /** The daily job: local only, no relay server call (those run on app open). */
@@ -132,7 +166,8 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
 class FetchPeersWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val g = (applicationContext as PaApp).graph
-        return if (g.session.fetchPeers()) Result.success() else Result.retry()
+        val (ok, hold) = g.hints.scoped { g.session.fetchPeers() }
+        return if (ok) Result.success() else Work.again<FetchPeersWorker>(applicationContext, "fetch-peers", inputData, Work.GIVE_UP_MS, hold)
     }
 }
 
@@ -140,17 +175,18 @@ class ReconcileWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun doWork(): Result {
         val g = (applicationContext as PaApp).graph
         if (g.identity() == null) return Result.success()
-        g.reconcile().run()
+        val (_, hold) = g.hints.scoped { g.reconcile().run() }
         // ids left in the set (429, 5xx, network) are retried by the next run
         val left = g.store.allowSet().any { g.store.peer(it)?.pinned != true }
-        return if (left) Result.retry() else Result.success()
+        return if (left) Work.again<ReconcileWorker>(applicationContext, "allow-reconcile", inputData, Work.GIVE_UP_MS, hold) else Result.success()
     }
 }
 
 class LogoutWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val g = (applicationContext as PaApp).graph
-        return if (g.session.logoutNow()) Result.success() else Result.retry()
+        val (ok, hold) = g.hints.scoped { g.session.logoutNow() }
+        return if (ok) Result.success() else Work.again<LogoutWorker>(applicationContext, "logout", inputData, Work.LOGOUT_GIVE_UP_MS, hold)
     }
 }
 
@@ -158,9 +194,10 @@ class PushPatchWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun doWork(): Result {
         val g = (applicationContext as PaApp).graph
         if (g.identity() == null) return Result.success()
-        return when (g.session.patchPushNow(last = runAttemptCount >= com.pusharmor.app.session.Session.PATCH_TRIES - 1)) {
+        val (r, hold) = g.hints.scoped { g.session.patchPushNow(last = Work.elapsedMs(inputData, System.currentTimeMillis()) >= Work.PATCH_GIVE_UP_MS) }
+        return when (r) {
             true -> Result.success()
-            false -> Result.retry()
+            false -> Work.again<PushPatchWorker>(applicationContext, "push-patch", inputData, Work.PATCH_GIVE_UP_MS, hold)
             null -> Result.success() // permanent or the last try (see patchPushNow): never retried
         }
     }

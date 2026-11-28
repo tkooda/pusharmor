@@ -35,6 +35,20 @@ interface ClockOffset {
     var offsetS: Long
 }
 
+/**
+ * Wait hints kept across runs: no call goes to [key] (a request path) before the time stored for it. Times are
+ * local clock milliseconds.
+ */
+interface WaitHints {
+    fun until(key: String): Long
+    fun set(key: String, untilMs: Long)
+
+    object None : WaitHints {
+        override fun until(key: String) = 0L
+        override fun set(key: String, untilMs: Long) {}
+    }
+}
+
 /** Raw reply after retries. */
 class Reply(val status: Int, val json: JsonObject?, val retryAfter: Long?, val tooLarge: Boolean = false)
 
@@ -63,6 +77,8 @@ class WorkerClient(
     private val onUpdateRequired: () -> Unit = {},
     /** Called for any reply that says push_missing: the relay server holds no push address for this device. */
     private val onPushMissing: () -> Unit = {},
+    /** Wait hints (Retry-After of any reply) kept for later calls and runs. */
+    private val hints: WaitHints = WaitHints.None,
 ) : Api {
     /** Set while a screen shows send progress: gets 50 (connected), 75 (request sent), 100 (reply in) as each call proceeds. */
     @Volatile var onProgress: ((Int) -> Unit)? = null
@@ -113,6 +129,9 @@ class WorkerClient(
      * [signedBytes]: the bytes PA-Sig signs for a PA-Time, in place of the PA-REQ1 bytes (DELETE /v1/file signs PA-FILE1).
      */
     fun call(method: String, path: String, body: ByteArray?, signed: Boolean, signedNoId: Boolean = false, query: Map<String, String> = emptyMap(), once: Boolean = false, retry: Boolean = true, signedBytes: ((String) -> ByteArray)? = null): Reply? {
+        // a Retry-After not yet over: the call is not sent
+        val held = hints.until(path) - now()
+        if (held > 0) return Reply(429, null, (held + 999) / 1000)
         val bytes = body ?: ByteArray(0)
         val url = base.newBuilder().encodedPath(path).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val rb = Request.Builder().url(url).header("PA-Client", paClient)
@@ -136,8 +155,9 @@ class WorkerClient(
                     code = r.code
                     val text = r.body?.let { readCapped(it) }.orEmpty()
                     val json = try { Json.parseToJsonElement(text) as? JsonObject } catch (e: Exception) { null }
-                    // Clamped to 0..1 hour, so a bad value cannot hold a call back for ever.
-                    retryAfter = (r.header("Retry-After")?.toLongOrNull() ?: json?.get("retry_after")?.jsonPrimitive?.longOrNull)?.coerceIn(0L, 3600L)
+                    // Only the Retry-After header; clamped to 0..7 days, so a bad value cannot hold a call back for ever.
+                    retryAfter = r.header("Retry-After")?.toLongOrNull()?.coerceIn(0L, 604_800L)
+                    retryAfter?.takeIf { it > 0 }?.let { hints.set(path, now() + it * 1000) }
                     Reply(r.code, json, retryAfter)
                 }
             } catch (e: BodyTooLarge) {
@@ -153,8 +173,11 @@ class WorkerClient(
             if (once || !retry) return reply
             if (reply == null || reply.status in 500..599) {
                 if (faults >= FAULT_RETRY_MS.size) return reply
+                val w = maxOf(FAULT_RETRY_MS[faults], (retryAfter ?: 0) * 1000)
+                if (w > FAULT_RETRY_MS[faults] && now() - start + w > BUDGET_MS) return reply
                 onRetry?.invoke(faults + 2)
-                sleep(FAULT_RETRY_MS[faults++])
+                faults++
+                sleep(w)
                 continue
             }
             if (reply.status != 429 || attempt >= BACKOFF_MS.size) return reply
@@ -390,5 +413,12 @@ object ErrorText {
     }
 
     /** HTTP 429: "Too many tries. Try again in 2 minutes." or "... in 30 seconds.". */
-    fun tooMany(seconds: Long): String = "Too many tries. Try again in ${wait(seconds * 1000)}."
+    fun tooMany(seconds: Long, nowMs: Long = System.currentTimeMillis(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+        if (seconds <= 3600) return "Too many tries. Try again in ${wait(seconds * 1000)}."
+        // a long wait: the local time it ends, with the weekday when it is not today
+        val end = java.time.Instant.ofEpochMilli(nowMs + seconds * 1000).atZone(zone)
+        val day = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val at = java.time.format.DateTimeFormatter.ofPattern(if (end.toLocalDate() == day) "HH:mm" else "EEE MMM d HH:mm", java.util.Locale.US).format(end)
+        return "The relay server asked to wait. Try again after $at."
+    }
 }

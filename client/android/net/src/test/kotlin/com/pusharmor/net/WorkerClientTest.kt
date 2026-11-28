@@ -144,14 +144,77 @@ class WorkerClientTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun retryAfterIsClampedToOneHour() {
+    @Test fun retryAfterIsClampedToSevenDays() {
         server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "2000000000").setBody("{\"error\":\"rate limited\"}"))
-        assertEquals(3600L, (client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\",\"retry_after\":-5}"))
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\",\"retry_after\":-5}"))
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\",\"retry_after\":-5}"))
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\",\"retry_after\":-5}"))
+        assertEquals(604800L, (client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
+        repeat(4) { server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "-5").setBody("{\"error\":\"rate limited\"}")) }
         assertEquals(0L, (client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
+    }
+
+    private class MapHints : WaitHints {
+        val m = HashMap<String, Long>()
+        override fun until(key: String) = m[key] ?: 0L
+        override fun set(key: String, untilMs: Long) { m[key] = untilMs }
+    }
+
+    private fun hinted(h: WaitHints) = WorkerClient({ keys }, { id }, offset, server.url("/"), WorkerClient.defaultHttp(), { clock }, { slept.add(it); clock += it }, hints = h)
+
+    @Test fun jsonRetryAfterIsNotAWaitHint() {
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\",\"retry_after\":2}"))
+        server.enqueue(ok())
+        assertTrue(client.send(mapOf("x" to "M")) is ApiResult.Ok)
+        assertEquals(listOf(500L), slept) // the 500 ms step, not the 2 s in the body
+        val h = MapHints()
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\",\"retry_after\":3000}"))
+        server.enqueue(ok())
+        assertTrue(hinted(h).send(mapOf("x" to "M")) is ApiResult.Ok)
+        assertTrue(h.m.isEmpty())
+    }
+
+    @Test fun hintOnAnyStatusBlocksTheSamePathUntilItEnds() {
+        val h = MapHints()
+        val c = hinted(h)
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "1000").setBody("{\"error\":\"busy\"}"))
+        val r1 = c.peers() as ApiResult.Http
+        assertEquals(503, r1.status)
+        assertEquals(1, server.requestCount) // 1000 s is over the call budget: no second try
+        assertEquals(clock + 1_000_000, h.m["/v1/peers"])
+        // inside the hint: no call is sent
+        clock += 400_000
+        val r2 = c.peers() as ApiResult.Http
+        assertEquals(429, r2.status); assertEquals(600L, r2.retryAfter)
+        assertEquals(1, server.requestCount)
+        // another path is not held
+        server.enqueue(ok())
+        assertTrue(c.send(mapOf("x" to "M")) is ApiResult.Ok)
+        // after the hint: sent again
+        clock += 600_000
+        server.enqueue(ok("{\"peers\":[]}"))
+        c.peers()
+        assertEquals(3, server.requestCount)
+        // a 200 with a header is a hint too
+        server.enqueue(ok().setHeader("Retry-After", "30"))
+        c.send(mapOf("x" to "M"))
+        assertEquals(clock + 30_000, h.m["/v1/send"])
+    }
+
+    @Test fun longHintsAreHonoredUpToSevenDays() {
+        val h = MapHints()
+        val c = hinted(h)
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "259200"))
+        assertEquals(259200L, (c.peers() as ApiResult.Http).retryAfter)
+        assertEquals(clock + 259_200_000, h.m["/v1/peers"])
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "864000"))
+        assertEquals(604800L, (c.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun longWaitTextNamesTheEndTime() {
+        val z = java.time.ZoneId.of("UTC")
+        val t = java.time.ZonedDateTime.of(2026, 11, 28, 10, 0, 0, 0, z).toInstant().toEpochMilli()
+        assertEquals("The relay server asked to wait. Try again after 13:00.", ErrorText.tooMany(10_800, t, z))
+        assertEquals("The relay server asked to wait. Try again after Mon Nov 30 10:00.", ErrorText.tooMany(172_800, t, z))
+        assertEquals("Too many tries. Try again in 60 minutes.", ErrorText.tooMany(3600, t, z))
     }
 
     @Test fun every5xxTriedThreeTimesOneThenThreeSecondsApart() {

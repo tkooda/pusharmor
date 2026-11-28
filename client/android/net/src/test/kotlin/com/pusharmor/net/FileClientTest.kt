@@ -140,7 +140,7 @@ class FileClientTest {
 
     @Test fun uploadFinals() {
         val blob = blobFile(ByteArray(30))
-        server.enqueue(status(429, "{\"error\":\"file quota\",\"retry_after\":7200}"))
+        server.enqueue(status(429, "{\"error\":\"file quota\"}").setHeader("Retry-After", "7200"))
         assertEquals("You reached your file limit. Try again in 2 hours", expectFileError { client.upload(blob, "x", "s") }.text)
         server.enqueue(status(503, "{\"error\":\"files paused\"}"))
         assertEquals("File sending is paused. Try again later", expectFileError { client.upload(blob, "x", "s") }.text)
@@ -156,13 +156,76 @@ class FileClientTest {
 
     @Test fun rateLimitedWaitsTheGivenTime() {
         val blob = blobFile(ByteArray(30))
-        server.enqueue(status(429, "{\"error\":\"rate limited\",\"retry_after\":7}"))
+        server.enqueue(status(429, "{\"error\":\"rate limited\"}").setHeader("Retry-After", "7"))
         server.enqueue(created())
         client.upload(blob, "x", "s")
         assertEquals(listOf(7000L), slept)
     }
 
     /** A retry of the same send after a 201 uses that url again while it has not expired. */
+    private class MapHints : WaitHints {
+        val m = HashMap<String, Long>()
+        override fun until(key: String) = m[key] ?: 0L
+        override fun set(key: String, untilMs: Long) { m[key] = untilMs }
+    }
+
+    private fun hinted(h: WaitHints) = FileClient({ keys }, { id }, offset, server.url("/"), http, { clock }, { slept.add(it); clock += it }, hints = h)
+
+    @Test fun jsonRetryAfterIsNotAWaitHint() {
+        val blob = blobFile(ByteArray(30))
+        server.enqueue(status(429, "{\"error\":\"rate limited\",\"retry_after\":7}"))
+        server.enqueue(created())
+        client.upload(blob, "x", "s")
+        assertEquals(listOf(1000L), slept) // the default step
+        server.enqueue(status(429, "{\"error\":\"rate limited\",\"retry_after\":9}"))
+        assertEquals(FileClient.Fetch.Retry(null), client.fetch(ref(), "a.pdf", part))
+    }
+
+    @Test fun uploadWaitOverASleepIsNotCalledEarly() {
+        val blob = blobFile(ByteArray(30))
+        val h = MapHints()
+        server.enqueue(status(429, "{\"error\":\"rate limited\"}").setHeader("Retry-After", "600"))
+        assertEquals(FinalCode.FAILED, expectFileError { hinted(h).upload(blob, "x", "s") }.code)
+        assertEquals(1, server.requestCount)
+        assertEquals(clock + 600_000, h.m["/v1/file"])
+        assertEquals(600L, expectFileError { hinted(MapHints().also { it.m["/v1/file"] = clock + 600_000 }).upload(blob, "x", "s") }.waitSec)
+        // a later send inside the hint sends nothing
+        assertEquals(FinalCode.FAILED, expectFileError { hinted(h).upload(blob, "x", "s") }.code)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun retryAfterOnA2xxReplyIsStoredToo() {
+        val h = MapHints()
+        val c = hinted(h)
+        server.enqueue(MockResponse().setBody(Buffer().write(blobBytes)).setHeader("Retry-After", "90"))
+        assertEquals(FileClient.Fetch.Done, c.fetch(ref(), "a.pdf", part))
+        assertEquals(clock + 90_000, h.m.values.single())
+        h.m.clear()
+        server.enqueue(created().setHeader("Retry-After", "45"))
+        c.upload(blobFile(ByteArray(30)), "x", "s")
+        assertEquals(clock + 45_000, h.m["/v1/file"])
+    }
+
+    @Test fun fetchHintIsHonoredUpToSevenDays() {
+        server.enqueue(status(503).setHeader("Retry-After", "259200"))
+        assertEquals(FileClient.Fetch.Retry(259200), client.fetch(ref(), "a.pdf", part))
+        server.enqueue(status(503).setHeader("Retry-After", "864000"))
+        assertEquals(FileClient.Fetch.Retry(604800), client.fetch(ref(), "a.pdf", part))
+    }
+
+    @Test fun fetchHintBlocksTheSameUrlUntilItEnds() {
+        val h = MapHints()
+        val c = hinted(h)
+        server.enqueue(status(503).setHeader("Retry-After", "120"))
+        assertEquals(FileClient.Fetch.Retry(120), c.fetch(ref(), "a.pdf", part))
+        clock += 50_000
+        assertEquals(FileClient.Fetch.Retry(70), c.fetch(ref(), "a.pdf", part))
+        assertEquals(1, server.requestCount)
+        clock += 70_000
+        server.enqueue(MockResponse().setBody(Buffer().write(blobBytes)))
+        assertEquals(FileClient.Fetch.Done, c.fetch(ref(), "a.pdf", part))
+    }
+
     @Test fun priorReplyIsReused() {
         val blob = blobFile(ByteArray(30))
         val prior = UploadReply("i", clock / 1000 + 10, "https://b2file.pusharmor.com/v1/x", "s")
@@ -271,7 +334,7 @@ class FileClientTest {
         assertEquals(FinalCode.EXPIRED, expectFileError { client.fetch(ref(), "a.pdf", part) }.code)
         server.enqueue(status(404, "{\"error\":\"update required\"}"))
         assertEquals("Update the app", expectFileError { client.fetch(ref(), "a.pdf", part) }.text)
-        server.enqueue(status(429, "{\"error\":\"rate limited\",\"retry_after\":9}"))
+        server.enqueue(status(429, "{\"error\":\"rate limited\"}").setHeader("Retry-After", "9"))
         assertEquals(FileClient.Fetch.Retry(9), client.fetch(ref(), "a.pdf", part))
         server.enqueue(status(502))
         assertEquals(FileClient.Fetch.Retry(null), client.fetch(ref(), "a.pdf", part))

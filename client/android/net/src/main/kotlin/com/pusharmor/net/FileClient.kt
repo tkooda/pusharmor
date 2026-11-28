@@ -27,7 +27,7 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 /** A final file transfer error: no automatic retry. [status] (0 = no reply) and [error] are the reply's, for refusals the caller handles. */
-class FileError(val code: FinalCode, val text: String?, val status: Int = 0, val error: String = "") : Exception(code.name + (text?.let { ": $it" } ?: ""))
+class FileError(val code: FinalCode, val text: String?, val status: Int = 0, val error: String = "", val waitSec: Long = 0) : Exception(code.name + (text?.let { ": $it" } ?: ""))
 
 /** The 201 reply of POST /v1/file, kept with the send's PA-Send-ID so a retry of the same send can use it again. */
 data class UploadReply(val id: String, val expires: Long, val url: String, val sendId: String)
@@ -50,12 +50,16 @@ class FileClient(
     private val onAuthState: (String) -> Unit = {},
     /** Called for HTTP 426: this app version is too old for the relay server. */
     private val onUpdateRequired: () -> Unit = {},
+    /** Wait hints (Retry-After of any reply) kept for later calls and runs. */
+    private val hints: WaitHints = WaitHints.None,
 ) {
     companion object {
         /** Waits between upload tries when the reply names none. */
         val UPLOAD_WAITS_MS = longArrayOf(1000, 3000)
         /** No wait between tries is longer than this. */
         const val MAX_WAIT_MS = 60_000L
+        /** A Retry-After above this many seconds (7 days) is read as this. */
+        const val MAX_HINT_S = 604_800L
         /** One file request may take this long before it is aborted. */
         const val FILE_TIMEOUT_MS = 30 * 60 * 1000L
         /** Redirects followed on a file GET, each to a file host. */
@@ -121,10 +125,22 @@ class FileClient(
         )
     }
 
-    private class Got(val status: Int, val json: JsonObject?) {
+    /** [retryAfter]: the Retry-After header in seconds when a positive integer, else null. */
+    private class Got(val status: Int, val json: JsonObject?, val retryAfter: Long? = null) {
         val error: String? get() = (json?.get("error") as? JsonPrimitive)?.takeIf { it.isString }?.content
-        /** retry_after in seconds when a positive integer, else null. */
-        val retryAfter: Long? get() = (json?.get("retry_after") as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it > 0 }
+    }
+
+    private fun retryAfterOf(r: Response): Long? = r.header("Retry-After")?.toLongOrNull()?.takeIf { it > 0 }?.coerceAtMost(MAX_HINT_S)
+
+    /** A Retry-After not yet over for [key] reads as a 429 without a call. */
+    private fun held(key: String): Got? {
+        val sec = (hints.until(key) - now() + 999) / 1000
+        return if (sec > 0) Got(429, null, sec) else null
+    }
+
+    private fun noted(key: String, got: Got): Got {
+        got.retryAfter?.let { hints.set(key, now() + it * 1000) }
+        return got
     }
 
     private fun epoch(r: Response) {
@@ -153,8 +169,8 @@ class FileClient(
             val rb = Request.Builder().url(base.newBuilder().encodedPath("/v1/file").build())
             for ((k, v) in uploadHeaders(paTime(), length, sha256, sendId)) if (k != "Content-Length") rb.header(k, v)
             val req = rb.post(Counted(blob, onBytes)).build()
-            val got = try {
-                http.newCall(req).execute().use { r -> epoch(r); Got(r.code, jsonOf(r)) }
+            val got = held("/v1/file") ?: try {
+                http.newCall(req).execute().use { r -> epoch(r); noted("/v1/file", Got(r.code, jsonOf(r), retryAfterOf(r))) }
             } catch (e: IOException) {
                 Got(0, null)
             }
@@ -176,6 +192,8 @@ class FileClient(
                 is FileRules.Outcome.Final -> throw FileError(o.code, o.text, got.status, got.error.orEmpty())
                 is FileRules.Outcome.Retry -> {
                     if (++tries >= FileRules.UPLOAD_TRIES) throw FileError(FinalCode.FAILED, null, got.status, got.error.orEmpty())
+                    // a wait longer than a try may sleep: no call before it is over
+                    if ((o.wait ?: 0) * 1000 > MAX_WAIT_MS) throw FileError(FinalCode.FAILED, null, got.status, got.error.orEmpty(), o.wait ?: 0)
                     sleep(minOf(o.wait?.let { it * 1000 } ?: UPLOAD_WAITS_MS[tries - 1], MAX_WAIT_MS))
                 }
             }
@@ -229,6 +247,8 @@ class FileClient(
         var hops = 0
         var skewed = false
         while (true) {
+            val hold = url.host + url.encodedPath
+            held(hold)?.let { return retryOrFinal(it, f) }
             val rb = Request.Builder().url(url).header("PA-Client", paClient)
             // each request is signed again with a fresh PA-Time
             for ((k, v) in downloadHeaders(paTime(), url.encodedPath)) rb.header(k, v)
@@ -248,13 +268,14 @@ class FileClient(
                     return Fetch.Retry(null)
                 }
                 if (r.code != 200 && r.code != 206) {
-                    val got = Got(r.code, jsonOf(r))
+                    val got = noted(hold, Got(r.code, jsonOf(r), retryAfterOf(r)))
                     if (got.status == 401 && got.error == "clock skew" && !skewed) {
                         skewed = true // signed again with the new offset; not one of the tries
                         return@use
                     }
                     return retryOrFinal(got, f)
                 }
+                noted(hold, Got(r.code, null, retryAfterOf(r)))
                 if (r.code == 200 && have > 0) { truncate(part, 0); have = 0 }
                 return readInto(r, f, name, part, have, want, stop)
             }

@@ -203,6 +203,7 @@ class FileModel(private val g: Graph, private val scope: CoroutineScope, private
             e.code == FinalCode.TOO_LARGE -> FileUi.tooLarge(c.name)
             e.text != null -> ErrorText.text(UiText.UNABLE_SEND, e.text!!)
             e.code == FinalCode.UPDATE -> ErrorText.text(UiText.UNABLE_SEND, ErrorText.UPDATE)
+            e.status == 429 && e.waitSec > 0 -> ErrorText.text(UiText.UNABLE_SEND, ErrorText.tooMany(e.waitSec))
             e.status == 0 -> ErrorText.text(UiText.UNABLE_SEND, ErrorText.UNREACHABLE)
             e.status >= 500 -> ErrorText.text(UiText.UNABLE_SEND, ErrorText.SERVER_DOWN)
             else -> ErrorText.text(UiText.UNABLE_SEND, ErrorText.REFUSED)
