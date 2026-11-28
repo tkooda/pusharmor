@@ -1,15 +1,13 @@
-// Settings: a click on this device's name copies its ID; History: a click on a device copies its ID.
+// Settings: a click on this device's name copies its ID; History device names do not.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { N, toastEl } from "./fakedom.ts";
+import { N } from "./fakedom.ts";
 import { ownCard } from "../src/ui/peersview.ts";
-import { copyIdOnClick } from "../src/ui/popup.ts";
-import { dismissToast } from "../src/ui/dialog.ts";
 import type { UiEnv } from "../src/ui/dom.ts";
 
 const realId = "CuVpna7--EmbFH3LCvfiANtnCurGpyStSXIO6AUz"; // 30 bytes
 const all = (n: N): N[] => [n, ...n.kids.flatMap(all)];
-const wait = () => new Promise((r) => setTimeout(r, 60));
 
 test("Settings: a click on this device's name copies the device ID; Rename stays its own button", () => {
   const got: string[] = [];
@@ -27,16 +25,10 @@ test("Settings: a click on this device's name copies the device ID; Rename stays
   assert.equal(got.length, 1);
 });
 
-test("History: a click on a device copies its ID and shows Device ID copied", async () => {
-  const copied: string[] = [];
-  const env = { copy: async (t: string) => void copied.push(t) } as unknown as UiEnv;
-  const who = copyIdOnClick(env, new N("span") as unknown as HTMLElement, realId) as unknown as N;
-  assert.equal(who.attrs.title, "Copy device ID");
-  assert.equal(who.attrs["aria-label"], undefined);
-  for (const f of who.on.click ?? []) f({});
-  await wait();
-  assert.equal(copied.length, 1);
-  assert.match(copied[0]!, /^\d{3}-\d{3}-\d{3}$/);
-  assert.equal(toastEl()?.textContent, "Device ID copied");
-  dismissToast();
+test("History: a device name in a History item does not copy its ID", () => {
+  const pop = readFileSync(new URL("../src/ui/popup.ts", import.meta.url), "utf8");
+  const rpc = readFileSync(new URL("../src/core/rpc.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(pop, /copyIdOnClick/);
+  assert.match(pop, /closest\("\.acts, \.rcpt, \.hselcell"\)\) return;/);
+  assert.match(rpc, /recipients: r\.targets!\.map\(\(id\) => \(\{ name: short/);
 });
