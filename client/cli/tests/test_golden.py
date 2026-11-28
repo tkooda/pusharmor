@@ -261,6 +261,13 @@ def test_pair_decide_and_timeout():
         assert pa.pair_timeout(c["input"]) == c["output"], c["name"]
 
 
+def test_pair_decide_keeps_open_entries_below_255():
+    base = next(c["input"] for c in G["pair_decide"]["cases"] if c["input"]["open_entries"] == 254)
+    assert pa.pair_decide(dict(base, open_entries=30))["action"] != "drop"
+    assert pa.pair_decide(dict(base, open_entries=254))["action"] != "drop"
+    assert pa.pair_decide(dict(base, open_entries=255))["action"] == "drop"
+
+
 def test_url_parse():
     for c in G["url_parse"]["cases"]:
         want = {k: v for k, v in c.items() if k != "input"}
