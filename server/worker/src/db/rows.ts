@@ -84,12 +84,19 @@ export async function listBody(rows: ListRow[], me: string): Promise<Record<stri
   return { my_push_sha256: myPush, my_allow: self ? allowKeys(self.allow) : [], my_relay_fault: myRelayFault, peers };
 }
 
-// 409 "peer limit" list entries.
+// 409 "peer limit" list entries. pairs: the other peers with approval both ways, from the
+// allow column already in the list rows (no extra read).
 export function limitPeers(rows: ListRow[]): Record<string, unknown>[] {
   const allows = new Map(rows.map((r) => [r.id, new Set(allowKeys(r.allow))]));
   return rows.map((r) => {
     let approvedBy = 0;
-    for (const s of allows.values()) if (s.has(r.id)) approvedBy++;
+    let pairs = 0;
+    const mine = allows.get(r.id)!;
+    for (const [id, s] of allows) {
+      if (!s.has(r.id)) continue;
+      approvedBy++;
+      if (id !== r.id && mine.has(id)) pairs++;
+    }
     return {
       id: r.id,
       sign_pub: r.sign_pub,
@@ -98,6 +105,7 @@ export function limitPeers(rows: ListRow[]): Record<string, unknown>[] {
       created: r.created,
       approves: allows.get(r.id)!.size,
       approved_by: approvedBy,
+      pairs,
       reachable: r.reachable === 1,
       logged_out: r.logged_out === 1,
     };

@@ -152,7 +152,7 @@ describe("POST /peers", () => {
     expect(typeof lr.ticket).toBe("string");
     const lp = lr.peers as Record<string, unknown>[];
     expect(lp).toHaveLength(25);
-    expect(Object.keys(lp[0]).sort()).toEqual(["approved_by", "approves", "created", "enc_pub", "id", "logged_out", "platform", "reachable", "sign_pub"]);
+    expect(Object.keys(lp[0]).sort()).toEqual(["approved_by", "approves", "created", "enc_pub", "id", "logged_out", "pairs", "platform", "reachable", "sign_pub"]);
     const n = await env.DB.prepare("SELECT count(*) AS n FROM peers WHERE account = ?1").bind(ok[0].peer.acct).first<{ n: number }>();
     expect(n!.n).toBe(25);
     // Retry with evict and the fresh 10-minute ticket.
@@ -162,6 +162,23 @@ describe("POST /peers", () => {
     const r2 = await call("POST", "/v1/peers", body, k);
     expect(r2.status).toBe(200);
     expect(await row(ok[0].peer.id)).toBeNull();
+  });
+
+  it("peer limit: pairs counts the other peers with approval both ways", async () => {
+    const email = randomEmail();
+    const ps: Peer[] = [];
+    for (let i = 0; i < 25; i++) ps.push(await newPeer(email, "android", null));
+    const [a, b, c, d] = ps;
+    // a<->b and a<->c mutual; a->d and d->b one way only; a lists itself.
+    await setAllow(a, [b.id, c.id, d.id, a.id]);
+    await setAllow(b, [a.id]);
+    await setAllow(c, [a.id]);
+    await setAllow(d, [b.id]);
+    const { r } = await register(email, "android", null);
+    expect(r.status).toBe(409);
+    const lp = new Map((r.body.peers as Record<string, unknown>[]).map((p) => [p.id, p]));
+    expect([a, b, c, d, ps[4]].map((p) => lp.get(p.id)!.pairs)).toEqual([2, 1, 1, 0, 0]);
+    expect([a, b, c, d].map((p) => lp.get(p.id)!.approves)).toEqual([4, 1, 1, 1]);
   });
 
   it("peer limit: the renewed ticket never outlives 30 minutes from the first ticket", async () => {
