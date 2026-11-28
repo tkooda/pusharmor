@@ -13,7 +13,7 @@ import { closeDialogs, confirmDialog, dismissToast, toast } from "./dialog.ts";
 import { type Chip, applyFilter, historyChips } from "./historyfilter.ts";
 import { type MsgAction, msgActions, saveFilename } from "../model/msgactions.ts";
 import { icon, type IconName, messagesArt, platformIcon } from "./icons.ts";
-import { ownCard, renderPeers, resetPeersView } from "./peersview.ts";
+import { idText, ownCard, renderPeers, resetPeersView } from "./peersview.ts";
 import { THEME_CHOICES, parseTheme, setTheme, startTheme } from "./theme.ts";
 import * as F from "../model/filerow.ts";
 import { cutFileName } from "../model/filename.ts";
@@ -994,7 +994,7 @@ function saveText(env: UiEnv, text: string, ms: number): void {
 }
 
 /** A History row as the background lists it: a file row also has its download percent and whether its decrypted file is here. */
-export type HistRow = HistoryRow & { sender: string; notDeleted?: string[]; pct?: number; here?: boolean; recipients?: { name: string; ok: boolean }[] };
+export type HistRow = HistoryRow & { sender: string; notDeleted?: string[]; pct?: number; here?: boolean; recipients?: { id?: string; name: string; ok: boolean }[] };
 
 /** Full-window image view: the image fits; a click toggles its real size (scroll to move); Esc or Close ends it. */
 function viewImage(blob: Blob, name: string): void {
@@ -1144,11 +1144,13 @@ function historyRow(env: UiEnv, r: HistRow, now: number, ctl: SelectCtl, prev?: 
   const sent = r.results ? Object.values(r.results).filter((v) => v === "sent").length : (r.targets?.length ?? 0);
   const whoText = r.dir === "out" ? T.sentTitle(sent, r.targets?.length ?? 0) : r.sender;
   const who = idLabel(h("span", { class: "who", id: "h-" + r.id + "-who" }), whoText);
+  const oneId = r.peer ?? (r.dir === "out" && r.targets?.length === 1 ? r.targets[0] : null);
+  if (r.peer) copyIdOnClick(env, who, r.peer);
   // Sent to one device: name it in quotes; the name truncates inside them (F22).
   if (r.dir === "out" && r.targets?.length === 1 && sent === 1 && r.sender) {
     who.classList.add("one");
     who.title = T.sentToOne(r.sender);
-    who.replaceChildren('Sent to "', idLabel(h("span", { class: "nm" }), r.sender), '"');
+    who.replaceChildren('Sent to "', copyIdOnClick(env, idLabel(h("span", { class: "nm" }), r.sender), oneId), '"');
   }
   const col = h("div", { class: "txt" }, h("div", { class: "hmeta" }, who, time));
   const isFile = r.type === "file" && !!r.file;
@@ -1170,7 +1172,7 @@ function historyRow(env: UiEnv, r: HistRow, now: number, ctl: SelectCtl, prev?: 
   // a send to 2+ devices: Recipients opens a list of the devices with Sent or Failed; it starts closed
   const rcpt = r.recipients && r.recipients.length >= 2
     ? h("details", { class: "rcpt" }, h("summary", {}, "Recipients"),
-        h("ul", { class: "rcpt-list" }, ...r.recipients.map((x) => h("li", {}, idLabel(h("span", { class: "rn" }), x.name), h("span", { class: "rs" }, x.ok ? "Sent" : "Failed")))))
+        h("ul", { class: "rcpt-list" }, ...r.recipients.map((x) => h("li", {}, copyIdOnClick(env, idLabel(h("span", { class: "rn" }), x.name), x.id), h("span", { class: "rs" }, x.ok ? "Sent" : "Failed")))))
     : null;
   // a tap on the selected row (not its buttons) collapses it; another row selects.
   const sync = () => {
@@ -1223,7 +1225,7 @@ function historyRow(env: UiEnv, r: HistRow, now: number, ctl: SelectCtl, prev?: 
   });
   row.addEventListener("click", (ev: Event) => {
     const t = ev.target as Element | null;
-    if (t?.closest(".acts, .rcpt, .hselcell")) return;
+    if (t?.closest(".acts, .rcpt, .hselcell, .copyid")) return;
     if (t?.closest(".content") || row.classList.contains("sel")) markRead();
     else select();
   });
@@ -1338,7 +1340,7 @@ async function settingsView(env: UiEnv, root: HTMLElement, st: StateView, reload
   add(
     root,
     self && sh("Device name"),
-    self && ownCard(env, self.name, st.platform, self.id),
+    self && ownCard(env, self.name, st.platform, self.id, (t) => void copyText(env, t, T.idCopied)),
     sh("Appearance"),
     group(h("div", { class: "srow" }, h("div", { class: "txt" }, h("div", {}, "Theme"), h("div", { class: "t2" }, "Dark uses a true black background.")), theme)),
     sh("Sending"),
@@ -1364,13 +1366,32 @@ async function settingsView(env: UiEnv, root: HTMLElement, st: StateView, reload
 }
 
 /** Copies text, then says Copied, or how to copy by hand when the clipboard write fails. */
-export async function copyText(env: UiEnv, text: string): Promise<void> {
+export async function copyText(env: UiEnv, text: string, done: string = T.copied): Promise<void> {
   try {
     await env.copy(text);
   } catch {
     return toast(T.copyFailed, "err");
   }
-  toast(T.copied, "ok");
+  toast(done, "ok");
+}
+
+/** A device name or ID in a History item: a click copies that device ID (not a click on the row). */
+export function copyIdOnClick(env: UiEnv, el: HTMLElement, id: string | null | undefined): HTMLElement {
+  const did = id ? idText(id) : null;
+  if (!did) return el;
+  const go = () => void copyText(env, did, T.idCopied);
+  el.classList.add("copyid");
+  el.setAttribute("role", "button");
+  el.setAttribute("tabindex", "0");
+  el.setAttribute("title", "Copy device ID");
+  el.addEventListener("click", go);
+  el.addEventListener("keydown", (ev: KeyboardEvent) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    go();
+  });
+  return el;
 }
 
 /** The bottom line of Settings: "Version X.Y.Z"; a click copies X.Y.Z. */

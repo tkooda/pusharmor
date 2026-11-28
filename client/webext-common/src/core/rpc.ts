@@ -26,6 +26,7 @@ export interface Reply {
 
 /** A device a send to 2+ devices went to (History Recipients): its name, and whether it got the message. */
 export interface Recipient {
+  id?: string;
   name: string;
   ok: boolean;
 }
@@ -445,7 +446,7 @@ export class Rpc {
       const fx = r.type === "file" ? { pct: f?.running.get(r.id!), here: here.has(fileKey(r.id!)) } : {};
       // a send to 2+ devices: each device and whether it got the message
       const rc = r.dir === "out" && !r.peer && (r.targets?.length ?? 0) >= 2
-        ? { recipients: r.targets!.map((id) => ({ name: short.get(id) ?? peerLabel(peers.get(id)), ok: r.results ? r.results[id] === "sent" : true })) }
+        ? { recipients: r.targets!.map((id) => ({ id, name: short.get(id) ?? peerLabel(peers.get(id)), ok: r.results ? r.results[id] === "sent" : true })) }
         : {};
       return left ? { ...r, ...fx, ...rc, sender, notDeleted: left.map((id) => peerLabel(peers.get(id))) } : { ...r, ...fx, ...rc, sender };
     });

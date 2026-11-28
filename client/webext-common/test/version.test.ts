@@ -42,7 +42,7 @@ test("copy: the History Copy button and the version line both go through copyTex
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../src/ui/popup.ts", import.meta.url), "utf8");
   assert.ok(!src.includes("env.copy(r.content)") && !src.includes("env.copy(version)"));
-  assert.equal(src.match(/copyText\(env, /g)?.length, 2);
+  assert.equal(src.match(/copyText\(env, /g)?.length, 4);
 });
 
 test("Settings version line: the version is the build's, from the manifest, and sits last", async () => {

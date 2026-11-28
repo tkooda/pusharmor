@@ -30,7 +30,7 @@ const MENU = new Set(["remove", "localDelete"]);
 const inMenu = (_p: PeerView, a: string): boolean => MENU.has(a);
 const rank = (a: string): number => (ACTION_ORDER.indexOf(a) + 1 || ACTION_ORDER.length + 1);
 // "NNN-NNN-NNN" of a device id, or null for an id that is not 30 bytes.
-const idText = (id: string): string | null => {
+export const idText = (id: string): string | null => {
   const raw = b64urlTryDecode(id);
   return raw && raw.length === ID_LEN ? deviceId(raw) : null;
 };
@@ -204,8 +204,8 @@ function rejectedSection(env: UiEnv, peers: PeerView[], redraw: Redraw): HTMLEle
   return d;
 }
 
-/** This device (Settings): a plain group row with Rename. */
-export function ownCard(env: UiEnv, name: string, platform: string, id: string): HTMLElement {
+/** This device (Settings): a plain group row; a click on its name copies the device ID, and Rename edits the name. */
+export function ownCard(env: UiEnv, name: string, platform: string, id: string, copyId: (text: string) => void = () => undefined): HTMLElement {
   const card = h("div", { class: "srow own" });
   const did = idText(id);
   const show = (nm: string, refocus = false) => {
@@ -214,7 +214,12 @@ export function ownCard(env: UiEnv, name: string, platform: string, id: string):
     card.classList.remove("editing");
     clear(card).append(
       h("div", { class: "hav" }, platformIcon(platform, 20)),
-      h("div", { class: "txt" }, h("div", { class: "name" }, nm), ...(did ? [h("div", { class: "t2" }, "Device ID: " + did)] : [])),
+      h("div", { class: "txt" + (did ? " copyid" : ""), ...(did ? { role: "button", tabindex: "0", title: "Copy device ID", onclick: () => copyId(did), onkeydown: (e: Event) => {
+        const ev = e as KeyboardEvent;
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        ev.preventDefault();
+        copyId(did);
+      } } : {}) }, h("div", { class: "name" }, nm), ...(did ? [h("div", { class: "t2" }, "Device ID: " + did)] : [])),
       edit,
     );
     if (refocus) edit.focus();

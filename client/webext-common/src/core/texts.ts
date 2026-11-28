@@ -87,6 +87,7 @@ export const T = {
   pushCheckFailed: "Unable to check right now. Try again later.",
   pushStillCannot: "Still cannot receive messages.",
   copied: "Copied",
+  idCopied: "Device ID copied",
   copyFailed: "Unable to copy\nSelect the text and copy it by hand",
 } as const;
 
