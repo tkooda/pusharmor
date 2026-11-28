@@ -843,18 +843,18 @@ test("a failed reply with no Retry-After keeps Reply; with Retry-After it waits"
   assert.ok(!(await b.e.pairRowView(a.id))!.actions.includes("reply"));
 });
 
-test("25th open entry is dropped", async () => {
+test("256th open entry is dropped", async () => {
   const clock = new Clock();
   const w = new MockWorker(clock);
   const x = await device(w, clock);
   const ns = [];
-  for (let i = 0; i < 25; i++) ns.push(await device(w, clock));
+  for (let i = 0; i < 256; i++) ns.push(await device(w, clock));
   await refresh(x, ...ns);
   for (const n of ns) {
     await n.e.pairStart(x.id);
     await deliver(w, x);
   }
-  assert.equal((await allEntries(x.p.storageLocal)).size, 24);
+  assert.equal((await allEntries(x.p.storageLocal)).size, 255);
 });
 
 test("Retry-After on an automatic reply: not_before stored, earlier triggers do nothing, alarm sends it", async () => {
@@ -1890,12 +1890,12 @@ test("a peer list is cut to the relay server limits before it is checked", async
   const self = (await a.e.self())!;
   const j = w.listFor(a.id);
   const junk = Array.from({ length: 1000 }, (_, i) => "id" + i);
-  const filler = Array.from({ length: 25 }, () => ({ id: 5 }));
+  const filler = Array.from({ length: 256 }, () => ({ id: 5 }));
   await a.e.mergePeers({ ...j, my_allow: junk, peers: [...filler, ...j.peers] }, self);
-  assert.equal(((await a.p.storageLocal.get([ALLOW_SET]))[ALLOW_SET] as string[]).length, 24);
-  assert.equal(await a.db.peer(b.id), undefined); // listed after the 25th entry
-  await a.e.mergePeers({ ...j, peers: [...filler.slice(0, 23), ...j.peers] }, self);
-  assert.ok(await a.db.peer(b.id)); // the 25th entry is still read
+  assert.equal(((await a.p.storageLocal.get([ALLOW_SET]))[ALLOW_SET] as string[]).length, 255);
+  assert.equal(await a.db.peer(b.id), undefined); // listed after the 256th entry
+  await a.e.mergePeers({ ...j, peers: [...filler.slice(0, 254), ...j.peers] }, self);
+  assert.ok(await a.db.peer(b.id)); // the 256th entry is still read
 });
 
 test("an open that arrives while the automatic reply is still marked unsent moves the entry to shown", async () => {

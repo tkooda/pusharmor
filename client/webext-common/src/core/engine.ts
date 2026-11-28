@@ -94,8 +94,8 @@ interface PairPost {
 export const FETCH_WINDOW_MS = 60_000;
 export const SEND_AGAIN_MS = 60_000;
 const AUTO_OPEN_MAX = 10;
-/** Relay server limits: devices listed per account, and message map entries per call. */
-const MAX_PEERS = 25;
+/** Client caps: devices listed per account; message map entries per call (the relay server limit). */
+const MAX_PEERS = 256;
 const MAX_MAP = 24;
 const AUTO_OPEN_WINDOW_MS = 60_000;
 
@@ -1400,9 +1400,9 @@ export class Engine {
   /** GET /peers merge (section 4.2, catalog Removal rules). */
   async mergePeers(json: Record<string, unknown>, self: SelfKeys): Promise<void> {
     const acct = accountOf(b64urlDecode(self.id));
-    // these track the relay server limits: 25 listed devices, 24 allow entries, 8 remove messages
+    // these bound what is kept: 256 listed devices, 255 allow entries, 8 remove messages
     const list = Array.isArray(json.peers) ? (json.peers as Record<string, unknown>[]).slice(0, MAX_PEERS) : [];
-    const myAllow = Array.isArray(json.my_allow) ? (json.my_allow as unknown[]).slice(0, MAX_MAP).filter((v): v is string => typeof v === "string") : [];
+    const myAllow = Array.isArray(json.my_allow) ? (json.my_allow as unknown[]).slice(0, MAX_PEERS - 1).filter((v): v is string => typeof v === "string") : [];
     await this.p.storageLocal.set({ [ALLOW_SET]: myAllow });
     // stored remove messages (optional "removed"): opened with the pre-merge pins, quiet, like a live push
     if (json.removed && typeof json.removed === "object" && !Array.isArray(json.removed)) {

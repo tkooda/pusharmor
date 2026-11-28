@@ -56,3 +56,21 @@ test("25 devices: rename and remove each send one call with a message for all 24
   assert.equal(w.calls.filter((c) => c.method === "DELETE" && c.path === "/v1/peers/" + x).length, 1);
   assert.deepEqual(mKeys(last(w, "DELETE", "/v1/peers/" + x).body), ids);
 });
+
+test("30 devices: all 29 others are kept from the list and all 29 allow entries are stored", async () => {
+  const clock = new Clock();
+  const w = new MockWorker(clock);
+  const a = await device(w, clock);
+  const others: Device[] = [];
+  for (let i = 0; i < 29; i++) {
+    const b = await device(w, clock);
+    await pairAndApprove(w, a, b);
+    others.push(b);
+    clock.t += 120_000;
+  }
+  await refresh(a);
+  const ids = others.map((b) => b.id).sort();
+  const peers = (await a.db.peers()).filter((p) => p.pinned && p.ruling === "approved").map((p) => p.id).sort();
+  assert.deepEqual(peers, ids);
+  assert.deepEqual(([...(a.p.storageLocal.data[ALLOW_SET] as string[])]).sort(), ids);
+});
