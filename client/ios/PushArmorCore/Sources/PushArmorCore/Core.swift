@@ -56,6 +56,8 @@ public final class Core: @unchecked Sendable {
     var confirming = false
     /// Waits between automatic resends of an unsent pairing reply (the last one repeats).
     static let replyRetryDelays: [Int64] = [15, 30, 60, 120, 300]
+    /// Automatic reply resends stop this long (s) after the reply's first send; then app open or a tap sends it.
+    static let replyRetryFor: Int64 = 3600
     /// The wait before an automatic reply resend; a test replaces it.
     public var replyRetrySleep: @Sendable (Double) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
     /// Peers with a reply resend task running (one per peer).

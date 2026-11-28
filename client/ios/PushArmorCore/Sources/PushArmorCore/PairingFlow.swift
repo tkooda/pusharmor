@@ -256,8 +256,8 @@ extension Core {
 
     /// X in the app: an unsent authorized reply is sent again by itself, after 15 s and then less
     /// often (see replyRetryDelays), or at not_before when the relay server set one. Stops on
-    /// "sent", or when the entry is gone or no longer authorized and unsent. A new entry for the
-    /// same peer is sent by the same task.
+    /// "sent", when the entry is gone or no longer authorized and unsent, or about an hour after
+    /// the reply's first send (replyRetryFor). A new entry for the same peer is sent by the same task.
     func startReplyRetry(_ peer: PeerId) {
         replyRetryLock.lock()
         let started = replyRetrying.insert(peer).inserted
@@ -280,6 +280,7 @@ extension Core {
                     wait = Core.replyRetryDelays[min(tries, Core.replyRetryDelays.count - 1)]
                     tries += 1
                 }
+                guard now + wait < (e.waitFrom ?? e.startedAt) + Core.replyRetryFor else { return }
                 await replyRetrySleep(Double(wait))
                 guard let cur = try? store.pairing(peer), cur.role == .x, cur.authorized, cur.unsent else { return }
                 if await sendReply(cur) == .sent { return }

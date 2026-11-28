@@ -1292,6 +1292,40 @@ final class StateMachineTests: XCTestCase {
         XCTAssertEqual(waits.all, [15])
     }
 
+    /// An unsent reply is not sent again by itself an hour after its first send; app open still sends it.
+    func testUnsentAutoReplyResendsStopAfterAnHour() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        x.core.replyRetrySleep = { c.now += Int64($0) }               // each wait passes at once
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<40 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        let t0 = clock.now
+        _ = await x.core.receive(commit, mode: .drain)
+        var tries = 0
+        while tries < 300 {                                              // wait for the resend task to end
+            x.core.replyRetryLock.lock(); let running = !x.core.replyRetrying.isEmpty; x.core.replyRetryLock.unlock()
+            if !running { break }
+            tries += 1
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertLessThan(clock.now - t0, 3600)
+        XCTAssertTrue(try x.core.store.pairing(n.id)!.unsent)
+        XCTAssertEqual(try x.core.store.pairing(n.id)!.state, .prompted)
+        let sends = w.count("POST", "/v1/pair/")
+        let left = w.scripted.count
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+        XCTAssertGreaterThan(left, 0)
+        clock.now = t0 + 7200
+        await x.core.retryUnsentReplies()                                // app open
+        XCTAssertEqual(w.count("POST", "/v1/pair/"), sends + 1)
+        XCTAssertEqual(try x.core.store.pairing(n.id)!.state, .replied)
+        XCTAssertFalse(try x.core.store.pairing(n.id)!.unsent)
+        XCTAssertEqual(w.take(n.id).count, 1)
+    }
+
     /// N committed, then X replied: plain waiting until 2 minutes pass with no answer, then the
     /// no-reply error, also after a reload. Automatic resends keep the window; Try again
     /// re-sends at once (no 60 s gate) and starts a new window.
