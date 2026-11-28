@@ -8,6 +8,7 @@ import os
 import re
 import random
 import shutil
+import socket
 import stat
 import sys
 import threading
@@ -1124,6 +1125,69 @@ def test_a_commit_sent_again_shows_one_notice_per_run(net, tmp_path, monkeypatch
     assert run(b, "devices") == 0
     err = capsys.readouterr().err
     assert err.count("wants to pair. Run: `pusharmor pair %s`" % pa.device_id(ida)) == 1, err
+
+
+@pytest.mark.parametrize("status, body, slept, code", [
+    (429, {"error": "rate limited", "retry_after": 60}, [], pa.EXIT_TEMP),
+    (503, {}, [1], pa.EXIT_TEMP), (0, None, [1], pa.EXIT_TEMP)])
+def test_devices_does_not_wait_for_a_busy_relay_server(status, body, slept, code, net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    waits = []
+    monkeypatch.setattr(pa.time, "sleep", waits.append)
+    if status:
+        net.hooks[("GET", "peers")] = lambda *x: net.reply(status, body)
+    else:
+        def down(*x):
+            raise OSError("down")
+        monkeypatch.setattr(pa, "http_request", down)
+    capsys.readouterr()
+    assert run(tmp_path, "devices") == code
+    assert waits == slept  # at most one retry, after 1 s; none for a 429
+    err = capsys.readouterr().err
+    assert err.startswith("error: Unable to refresh the device list.") and err.count("\n") == 1, err
+
+
+def test_devices_does_not_wait_when_a_pairing_reply_is_rate_limited(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    ida, idb = login(monkeypatch, a), login(monkeypatch, b)
+    monkeypatch.setattr(pa, "PAIR_WAIT_S", 0.3)
+    for _ in range(3):  # three copies of a's commit wait in b's push cache; b replies to each
+        assert run(a, "pair", pa.device_id(idb)) == 1
+    replies = []
+
+    def busy(m, p, h, body):
+        replies.append(p)
+        return net.reply(429, {"error": "rate limited", "retry_after": 60})
+    net.hooks[("POST", "pair")] = busy
+    waits = []
+    monkeypatch.setattr(pa.time, "sleep", waits.append)
+    assert run(b, "devices") == 0
+    assert waits == [] and replies, (waits, replies)
+
+
+@pytest.mark.parametrize("fault", [socket.timeout, OSError])
+def test_a_cache_read_that_fails_ends_at_once(fault, monkeypatch):
+    opened, waits = [], []
+    monkeypatch.setattr(pa, "ntfy_open", lambda url, timeout: opened.append(url) or io.BytesIO(b""))
+
+    def broken(resp, cap):
+        raise fault("cut")
+    monkeypatch.setattr(pa, "read_line", broken)
+    monkeypatch.setattr(pa.time, "sleep", waits.append)
+    s = pa.Stream("https://ntfy.example", "t", {}, "", 5, poll=True)
+    assert s.next(time.time() + 5) is None
+    assert len(opened) == 1 and waits == []
+
+
+def test_a_wait_the_relay_server_asks_for_is_said(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    waits, busy = [], [1]
+    monkeypatch.setattr(pa.time, "sleep", waits.append)
+    net.hooks[("GET", "peers")] = lambda *x: net.reply(429, {"retry_after": 5}) if busy and busy.pop() else None
+    capsys.readouterr()
+    assert run(tmp_path, "send", "-d", PH, "hi") == 1  # the list came on the 2nd try; PH is no device
+    assert waits == [5]
+    assert capsys.readouterr().err.startswith("info: The relay server is busy. Trying again in 5 seconds.\n")
 
 
 def test_another_device_that_wants_to_pair_is_shown_once(net, tmp_path, monkeypatch, capsys):

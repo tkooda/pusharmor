@@ -1846,6 +1846,7 @@ class Api:
         self.skew_ms = 0
         self.push_missing = False
         self.sleep = lambda s: time.sleep(s)  # injectable; tests replace it
+        self.quick = False  # devices: no wait for a 429, and one retry after 1 s for a network or server error
 
     def call(self, method, path, body=None, with_id=True, signed=True, tries=3):
         """Pass tries=1 for a call that is not safe to repeat. Signed JSON call -> reply object. 426 and network/5xx/429 (after tries) raise Fail;
@@ -1882,9 +1883,15 @@ class Api:
                 continue
             if status == 0 or status == 429 or status >= 500:
                 attempt += 1
-                if attempt < tries:
+                if self.quick and status != 429 and attempt < min(tries, 2):
+                    self.sleep(RETRY_WAITS[0])
+                    continue
+                if not self.quick and attempt < tries:
                     ra = j.get("retry_after")
-                    self.sleep(min(ra if type(ra) is int and ra > 0 else RETRY_WAITS[attempt - 1], 60))
+                    if type(ra) is int and ra > 0:
+                        ra = min(ra, 60)
+                        log("info", "The relay server is busy. Trying again in %s." % wait_text(ra))
+                    self.sleep(ra if type(ra) is int and ra > 0 else RETRY_WAITS[attempt - 1])
                     continue
                 if status == 0:
                     raise TempFail(UNREACHABLE, 0)
@@ -1973,9 +1980,13 @@ class Stream:
                 line = read_line(self.resp, NTFY_LINE_CAP)
             except (TimeoutError, socket.timeout):
                 self.close(False)
+                if self.poll:
+                    return None  # devices and pair read the cache once; they never wait on it
                 continue
             except (OSError, http.client.HTTPException):
                 self.close(True)
+                if self.poll:
+                    return None
                 continue
             if not line:
                 self.close(True)
@@ -3549,6 +3560,7 @@ def pair_list(cx, fmt="table"):
 
 def cmd_devices(cx, args):
     cx.need()
+    cx.api.quick = True  # the list never waits for the relay server
     return pair_list(cx, "json" if args.json else "tsv" if args.tsv else "table")
 
 

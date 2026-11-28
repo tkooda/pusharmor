@@ -100,6 +100,10 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 
 - `pusharmor send` no longer sends to all paired devices. It needs `-d` with one device ID,
   or several separated by commas (`-d ID1,ID2`); `send --file` too.
+- `pusharmor devices` does not wait. When the relay server is busy, it stops at once with
+  an error that says when to try again. When the relay server cannot be reached, it tries
+  once more after 1 second. Other commands say how long they wait when the relay server
+  asks them to wait. A pairing request shows once per command.
 - Device names show the device ID only when two paired devices share a name.
   A device that is not paired shows its ID when any other device has its name.
 - If two devices have the same Device ID, the error names both and says how to remove one:
