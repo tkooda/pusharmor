@@ -141,16 +141,19 @@ test("autopush reconnects stop 24 hours after the first failure, and wake() star
     await new Promise((r) => setTimeout(r, 5));
   };
   await fail();
+  assert.equal(s.timers.length, 0); // the first retry is at once
+  assert.equal(s.sockets.length, 2);
+  await fail();
   assert.equal(s.timers.length, 1);
   s.timers.pop()!.fn(); // the reconnect
-  assert.equal(s.sockets.length, 2);
+  assert.equal(s.sockets.length, 3);
   s.advance(24 * 3600_000);
   s.ap.wake(); // not given up yet: nothing happens
-  assert.equal(s.sockets.length, 2);
+  assert.equal(s.sockets.length, 3);
   await fail();
   assert.equal(s.timers.length, 0); // gave up
   s.ap.wake();
-  assert.equal(s.sockets.length, 3);
+  assert.equal(s.sockets.length, 4);
 });
 
 test("a wait hint on a 2xx reply is stored too, and a hold shows the wait text for a file send", async () => {

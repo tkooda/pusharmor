@@ -178,11 +178,13 @@ const KEYS_BROKEN = "keys_broken";
 const WIPE_CHECK = "wipe_check";
 /** Waits before the retries of a push PATCH the relay server refused. */
 const PUSH_MISS_SHOWN = 3;
-/** Background push PATCH retries: the wait starts at 30 s and doubles, up to 1 hour; they stop 1 hour after the first failure. */
-const PUSH_RETRY_FIRST_MS = 30_000;
+/**
+ * Background retries: one at once, then the first wait, doubling, up to 1 hour.
+ * The first wait is 5 s on Firefox and 30 s on Chrome (the Chrome alarms minimum).
+ */
+const RETRY_FIRST_FIREFOX_MS = 5_000;
+const RETRY_FIRST_CHROME_MS = 30_000;
 const PUSH_RETRY_MAX_MS = 3600_000;
-/** An unsent reply with no server wait is sent again by itself after these waits (the last one repeats). */
-const REPLY_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
 /** Automatic resends stop this long after the first failure; then only an open or a tap sends again. */
 const REPLY_RETRY_FOR_MS = 3_600_000;
 /** meta key: the account id of the last registration (kept by a wipe, so the history can be archived). */
@@ -749,7 +751,7 @@ export class Engine {
       }
       case "resend": {
         await commitNotice(pkX);
-        await this.sendReply(from);
+        await this.sendReply(from, true);
         return;
       }
       case "prompt":
@@ -775,7 +777,7 @@ export class Engine {
         await this.p.storageLocal.set(items);
         await this.clearDenied(from);
         await commitNotice(pkX);
-        if (d.action === "reply") await this.sendReply(from);
+        if (d.action === "reply") await this.sendReply(from, true);
         return;
       }
     }
@@ -799,7 +801,7 @@ export class Engine {
     await this.p.storageLocal.set({ [PAIR_HELD]: next });
     await this.db.setMeta("fetch_pending", true);
     const nb = await this.netNotBefore();
-    this.p.alarmAt("fetch", nb > now(this.p) ? nb : now(this.p) + 30_000); // a server wait wins over the local 30 s
+    this.p.alarmAt("fetch", nb > now(this.p) ? nb : now(this.p) + this.retryFirstMs()); // a server wait wins over the local wait
   }
 
   /** Held commits, decided again after a GET /peers that ran (an unlisted sender is dropped then). */
@@ -818,10 +820,10 @@ export class Engine {
   }
 
   /** X: send (or re-send) the reply of an authorized entry, same r_X. */
-  sendReply(from: string): Promise<PairPost | null> {
+  sendReply(from: string, auto = false): Promise<PairPost | null> {
     let run = this.replying.get(from);
     if (!run) {
-      run = this.doSendReply(from).finally(() => this.replying.delete(from));
+      run = this.doSendReply(from, auto).finally(() => this.replying.delete(from));
       this.replying.set(from, run);
     }
     return run;
@@ -829,7 +831,7 @@ export class Engine {
 
   private replying = new Map<string, Promise<PairPost | null>>();
 
-  private async doSendReply(from: string): Promise<PairPost | null> {
+  private async doSendReply(from: string, auto = false): Promise<PairPost | null> {
     const self = await this.self();
     const e = await getEntry(this.p.storageLocal, from);
     const peer = await this.db.peer(from);
@@ -856,14 +858,19 @@ export class Engine {
       }
     } else {
       upd.reply_fail_at ??= now(this.p);
-      const auto = now(this.p) - upd.reply_fail_at < REPLY_RETRY_FOR_MS;
+      const within = now(this.p) - upd.reply_fail_at < REPLY_RETRY_FOR_MS;
       if (res.notBefore) {
         upd.not_before = res.notBefore;
-        if (auto) this.p.alarmAt("pair:" + from, res.notBefore);
+        if (within) this.p.alarmAt("pair:" + from, res.notBefore);
       } else if (upd.unsent) {
         const n = upd.reply_tries ?? 0;
         upd.reply_tries = n + 1;
-        if (auto) this.p.alarmAt("pair:" + from, now(this.p) + REPLY_RETRY_MS[Math.min(n, REPLY_RETRY_MS.length - 1)]!);
+        if (within && auto && n === 0) {
+          // the first failure of a run: one more send at once, no timer
+          await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
+          return this.doSendReply(from, false);
+        }
+        if (within) this.p.alarmAt("pair:" + from, now(this.p) + this.retryWait(Math.max(n - 1, 0))); // a first failure not sent by itself (a tap, an open): the first wait
       }
     }
     await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
@@ -1553,6 +1560,16 @@ export class Engine {
     await this.pushWorked();
   }
 
+  /** The first background retry wait: 5 s on Firefox, 30 s on Chrome. */
+  private retryFirstMs(): number {
+    return this.p.platformName === "firefox" ? RETRY_FIRST_FIREFOX_MS : RETRY_FIRST_CHROME_MS;
+  }
+
+  /** The background retry wait after k earlier waits: the first wait doubled k times, up to 1 hour. */
+  private retryWait(k: number): number {
+    return Math.min(this.retryFirstMs() * 2 ** k, PUSH_RETRY_MAX_MS);
+  }
+
   /** Sets the "pushretry" alarm wait ms ahead, or at the end of the wait the relay server asked for on the PATCH. */
   private async pushRetryAt(wait: number): Promise<void> {
     const self = await this.self();
@@ -1566,7 +1583,7 @@ export class Engine {
   }
 
   /**
-   * A push PATCH the relay server refused: try again at +30 s, doubling up to 1 hour apart, and show the issue 1 hour after the first failure.
+   * A push PATCH the relay server refused: try again at once, then after the first wait, doubling up to 1 hour apart, and show the issue 1 hour after the first failure.
    * Only refusals on the retry alarm count; any other caller only starts the schedule once.
    */
   private async pushRefusedByRelay(retry: boolean): Promise<void> {
@@ -1580,13 +1597,16 @@ export class Engine {
       });
       if (start) {
         await this.db.setMeta("push_fail_at", now(this.p));
-        await this.pushRetryAt(PUSH_RETRY_FIRST_MS);
+        await this.pushRetryAt(this.retryFirstMs()); // kept if the retry below fails without a refusal
+        const self = await this.self();
+        // one retry at once (no timer), unless the relay server asked for a wait; a refusal of it sets the next alarm
+        if (self && (await this.api.hintLeftMs("/peers/" + self.id)) <= 0) await this.pushReconcile(false, true, false, true).catch(() => undefined);
       }
       return;
     }
     const n = (await this.db.updateMeta<number>("push_fail", (v) => Math.max(v ?? 0, 0) + 1)) ?? 1;
     const first = (await this.db.meta<number>("push_fail_at")) ?? now(this.p);
-    const wait = Math.min(PUSH_RETRY_FIRST_MS * 2 ** n, PUSH_RETRY_MAX_MS);
+    const wait = this.retryWait(n - 1);
     if (now(this.p) + wait - first <= 3600_000) await this.pushRetryAt(wait);
     else await this.db.setMeta("push_issue", "relay");
   }

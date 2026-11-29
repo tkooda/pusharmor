@@ -73,7 +73,6 @@ async function failPastLimit(s: ReturnType<typeof setup>) {
   s.sockets[0]!.onclose!({ code: 1006 });
   await tick();
   s.advance(31 * 60_000);
-  s.timers.pop()!.fn();
   s.sockets[1]!.closed = true;
   s.sockets[1]!.onclose!({ code: 1006 });
   await tick();

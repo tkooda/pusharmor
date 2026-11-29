@@ -8,7 +8,7 @@ import type { PushFields } from "../../../webext-common/src/crypto/labels.ts";
 
 const AUTOPUSH_URL = "wss://push.services.mozilla.com/";
 const BACKOFF_BASE_MS = 5_000;
-const BACKOFF_CAP_MS = 30 * 60_000;
+const BACKOFF_CAP_MS = 60 * 60_000;
 const IDLE_PING_MS = 10 * 60_000;
 export const PING_DEAD_MS = 10_000;
 const FALLBACK_AFTER_MS = 30 * 60_000;
@@ -113,7 +113,6 @@ export class Autopush {
   reconnectNow(): void {
     if (this.stopped) return;
     this.attempt = 0;
-    this.ws?.close();
     this.connect(this.mode === "fallback");
   }
 
@@ -191,7 +190,13 @@ export class Autopush {
       this.gaveUp = true;
       return;
     }
-    const wait = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.attempt);
+    // first retry of a failure run is at once, then 5 s, 10 s, 20 s ... up to the cap
+    if (this.attempt === 0) {
+      this.attempt++;
+      this.connect(false);
+      return;
+    }
+    const wait = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.attempt - 1));
     this.attempt++;
     this.retryTimer = this.d.setTimer(() => this.connect(false), wait);
   }

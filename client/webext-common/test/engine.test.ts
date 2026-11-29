@@ -827,7 +827,7 @@ test("a failed reply with no Retry-After keeps Reply; with Retry-After it waits"
   const { w, a, b } = await setup();
   await refresh(a, b);
   await a.e.pairStart(b.id);
-  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 500, body: { error: "internal" }, times: 3 });
+  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 500, body: { error: "internal" }, times: 6 });
   await deliver(w, b);
   const e = (await getEntry(b.p.storageLocal, a.id))!;
   assert.equal(e.state, "prompted");
@@ -894,21 +894,22 @@ test("a fetch during a relay server wait shorter than 30 s sets the fetch alarm 
   assert.equal(a.p.alarms.get("fetch"), clock.t + 5_000);
 });
 
-test("an automatic reply that did not go through is sent again by itself 15 s later, then backs off", async () => {
+test("an automatic reply that did not go through is sent again at once, then 30 s later on Chrome, then backs off", async () => {
   const { w, a, b, clock } = await setup();
   await refresh(a, b);
   await a.e.pairStart(b.id);
-  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 3 });
   await deliver(w, b);
   const e = (await getEntry(b.p.storageLocal, a.id))!;
   assert.equal(e.state, "prompted");
   assert.equal(e.last_result, "failed");
-  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 15_000);
-  clock.t += 15_000;
-  b.p.alarms.delete("pair:" + a.id); // the alarm fires
-  await b.e.sendReply(a.id);
+  assert.equal(e.reply_tries, 2); // the first send and the one retry at once
   assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 30_000);
   clock.t += 30_000;
+  b.p.alarms.delete("pair:" + a.id); // the alarm fires
+  await b.e.sendReply(a.id);
+  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 60_000);
+  clock.t += 60_000;
   b.p.alarms.delete("pair:" + a.id);
   await b.e.sendReply(a.id);
   const after = (await getEntry(b.p.storageLocal, a.id))!;
@@ -918,13 +919,26 @@ test("an automatic reply that did not go through is sent again by itself 15 s la
   assert.equal(w.take(a.id).length, 1);
 });
 
+test("a Reply tap that did not go through is not sent again at once; the first resend waits 30 s on Chrome", async () => {
+  const { w, a, b, clock } = await setup();
+  await refresh(a, b);
+  await a.e.pairStart(b.id);
+  await b.p.storageLocal.set({ pair_auto: Array(10).fill(clock.t) }); // at the automatic reply cap: the commit waits for a Reply tap
+  await deliver(w, b);
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 1 });
+  await b.e.pairReplyTap(a.id).catch(() => undefined);
+  const e = (await getEntry(b.p.storageLocal, a.id))!;
+  assert.equal(e.reply_tries, 1); // the tap only
+  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 30_000);
+});
+
 test("an unsent reply is not sent again by itself after an hour; a later send still goes through", async () => {
   const { w, a, b, clock } = await setup();
   await refresh(a, b);
   await a.e.pairStart(b.id);
-  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 3 });
   await deliver(w, b);
-  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 15_000);
+  assert.equal(b.p.alarms.get("pair:" + a.id), clock.t + 30_000);
   clock.t += 3_600_000;
   b.p.alarms.delete("pair:" + a.id); // the alarm fires an hour after the first failure
   await b.e.sendReply(a.id);
@@ -945,7 +959,7 @@ test("failed automatic reply stays prompted with authorized and unsent; sweep re
   const { w, a, b, clock } = await setup();
   await refresh(a, b);
   await a.e.pairStart(b.id);
-  w.inject.push({ match: /POST \/v1\/pair\//, status: 503, body: { error: "unavailable" }, times: 3 });
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 503, body: { error: "unavailable" }, times: 6 });
   await deliver(w, b);
   const e = (await getEntry(b.p.storageLocal, a.id))!;
   assert.equal(e.state, "prompted");
@@ -1041,7 +1055,7 @@ test("an automatic reply that did not go out shows Reply while no send runs", as
   const { w, a, b } = await setup();
   await refresh(a, b);
   await a.e.pairStart(b.id);
-  w.inject.push({ match: /POST \/v1\/pair\//, status: 500, body: { error: "internal" }, times: 3 });
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 500, body: { error: "internal" }, times: 6 });
   await deliver(w, b);
   const eb = (await getEntry(b.p.storageLocal, a.id))!;
   assert.equal(eb.state, "prompted");
@@ -1871,9 +1885,9 @@ test("push issue: an offline PATCH sets nothing and arms no retry", async () => 
   assert.equal(a.p.alarms.has("pushretry"), false);
 });
 
-test("push issue: a PATCH the relay server refuses is tried again at 30 s, doubling up to 1 hour apart, and shows relay 1 hour after the first failure; success and wipe clear it", async () => {
+test("push issue: a PATCH the relay server refuses is tried again at once, then at 30 s on Chrome, doubling up to 1 hour apart, and shows relay 1 hour after the first failure; success and wipe clear it", async () => {
   const { w, a, clock } = await setup();
-  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 7 });
+  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 8 });
   a.p.sub = null;
   await a.e.pushReconcile().catch(() => undefined);
   for (const wait of [30_000, 60_000, 120_000, 240_000, 480_000, 960_000]) {
@@ -1900,7 +1914,7 @@ test("two concurrent starts send one pairing reply", async () => {
   const { w, a, b, clock } = await setup();
   await refresh(a, b);
   await a.e.pairStart(b.id);
-  w.inject.push({ match: /POST \/v1\/pair\//, status: 503, body: { error: "unavailable" }, times: 3 });
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 503, body: { error: "unavailable" }, times: 6 });
   await deliver(w, b);
   const b2 = await restart(b, clock);
   const before = w.calls.filter((c) => c.path === "/v1/pair/" + a.id && c.method === "POST").length;

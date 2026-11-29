@@ -42,3 +42,26 @@ test("a Retry-After shorter than the first push retry delay sets the retry alarm
   await a.e.onPopupOpen();
   assert.equal(a.p.alarms.get("pushretry"), clock.t + 5_000);
 });
+
+test("a refused push PATCH is tried once at once; the first wait is 5 s on Firefox and 30 s on Chrome; then it doubles", async () => {
+  for (const [name, first] of [["firefox", 5_000], ["chrome", 30_000]] as const) {
+    const clock = new Clock();
+    const w = new MockWorker(clock);
+    const a = await device(w, clock, name);
+    w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 99 });
+    a.p.sub = null;
+    const patches = () => w.calls.filter((c) => c.method === "PATCH" && /\/v1\/peers\//.test(c.path)).length;
+    const p0 = patches();
+    await a.e.onPopupOpen();
+    const p1 = patches();
+    assert.equal(p1 - p0, 2); // the failure and the one retry at once
+    assert.equal(a.p.alarms.get("pushretry"), clock.t + first);
+    for (const k of [1, 2, 3]) {
+      clock.t += first * 2 ** (k - 1);
+      a.p.alarms.delete("pushretry");
+      await a.e.onPushRetryAlarm();
+      assert.equal(a.p.alarms.get("pushretry"), clock.t + first * 2 ** k);
+    }
+    assert.equal(patches() - p1, 3); // no extra tries: one per alarm
+  }
+});

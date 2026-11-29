@@ -187,25 +187,29 @@ test("autopush: in fallback, a delivery that ends after a reconnect does not ack
   assert.equal(ws.sent.filter((f) => f.messageType === "ack").length, 0);
 });
 
-test("autopush: backoff 5 s * 2^k, fallback after 30 min of failures, 4774 switches at once", async () => {
+test("autopush: first retry at once, then 5 s * 2^k capped at 1 h, fallback after 30 min of failures, 4774 switches at once", async () => {
   const s = setup();
   await s.ap.start();
   s.sockets[0]!.onclose!({ code: 1006 });
   await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.sockets.length, 2);
+  assert.equal(s.timers.length, 0);
+  s.sockets[1]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
   assert.equal(s.timers.at(-1)!.ms, 5000);
   s.timers.pop()!.fn();
-  s.sockets[1]!.onclose!({ code: 1006 });
+  s.sockets[2]!.onclose!({ code: 1006 });
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(s.timers.at(-1)!.ms, 10000);
   s.advance(31 * 60_000);
   s.timers.pop()!.fn();
-  s.sockets[2]!.onclose!({ code: 1006 });
+  s.sockets[3]!.onclose!({ code: 1006 });
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(s.modes, ["fallback"]);
   // hourly probe: a good hello switches back to direct
   assert.equal(s.timers.at(-1)!.ms, 60 * 60_000);
   s.timers.pop()!.fn();
-  const probe = s.sockets[3]!;
+  const probe = s.sockets[4]!;
   probe.onopen!();
   await probe.rx({ messageType: "hello", status: 200, uaid: "U9" });
   assert.deepEqual(s.modes, ["fallback", "direct"]);
@@ -237,6 +241,9 @@ test("autopush: an open socket that sends no frame is closed after the dead-peer
   s.timers[0]!.fn();
   assert.equal(ws.closed, true);
   await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.sockets.length, 2);
+  s.sockets[1]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
   assert.equal(s.timers.at(-1)!.ms, 5000);
 });
 
@@ -266,4 +273,20 @@ test("autopush: a register frame with an endpoint outside the Worker allow-list 
   assert.equal(ws.closed, false);
   assert.equal(s.endpoints.length, 1);
   assert.equal((await s.ap.fields())?.endpoint, "https://other.example/wpush/v2/x");
+});
+
+test("autopush: the wait doubles up to a 1 h cap", async () => {
+  const s = setup();
+  await s.ap.start();
+  s.sockets.at(-1)!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  const waits: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    s.sockets.at(-1)!.onclose!({ code: 1006 });
+    await new Promise((r) => setTimeout(r, 5));
+    waits.push(s.timers.at(-1)!.ms);
+    s.timers.pop()!.fn();
+  }
+  assert.deepEqual(waits.slice(0, 4), [5000, 10000, 20000, 40000]);
+  assert.equal(Math.max(...waits), 3_600_000);
 });
