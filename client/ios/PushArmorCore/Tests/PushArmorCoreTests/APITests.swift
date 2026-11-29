@@ -35,6 +35,9 @@ final class APITests: XCTestCase {
         // a 5xx with a hint longer than the budget is not retried early
         XCTAssertNil(RetryPolicy.delay(retriesDone: 0, status: 503, retryAfter: 60, elapsed: 0))
         XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 503, retryAfter: 5, elapsed: 0), 5)
+        // a 5xx hint shorter than the local delay is waited exactly, not the local 3 s
+        XCTAssertEqual(RetryPolicy.delay(retriesDone: 1, status: 503, retryAfter: 1, elapsed: 0), 1)
+        XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 503, retryAfter: 0, elapsed: 0), 0)
         XCTAssertNil(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: 259200, elapsed: 0))
         XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: ra("0"), elapsed: 0), 0)
         let w = FakeWorker(), rec = Recorder()

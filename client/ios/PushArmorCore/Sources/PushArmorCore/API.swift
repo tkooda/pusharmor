@@ -194,8 +194,8 @@ public enum RetryPolicy {
         if status != 429 {
             if let s = status, !(500 ... 599).contains(s) { return nil }
             guard retriesDone < serverDelays.count else { return nil }
-            // a wait hint on a 5xx: never try before it ends; one past the budget stops the loop (the hold keeps it)
-            if let ra = retryAfter { return elapsed + Double(ra) <= budget ? max(serverDelays[retriesDone], Double(ra)) : nil }
+            // a wait hint on a 5xx: wait exactly the hint; one past the budget stops the loop (the hold keeps it)
+            if let ra = retryAfter { return elapsed + Double(ra) <= budget ? Double(ra) : nil }
             return serverDelays[retriesDone]
         }
         guard retriesDone < delays.count else { return nil }

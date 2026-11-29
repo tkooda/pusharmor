@@ -280,11 +280,13 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
 
     /// Starts (or resumes, with saved resume data) the download of file `id`; the record takes the
     /// task only when it is waiting for one. `manual`: the Download button. `wait`: seconds before
-    /// the system begins it. Each new request is signed now (PA-DL1); a delayed one is signed
-    /// again when the system begins it. A resumed task sends the request kept in its resume data:
-    /// when its PA-Time is too old the reply is 401 "clock skew", and the file starts again at
-    /// once with a fresh request (FileFlow.signAgain, not an attempt).
-    func startDownload(_ id: Int64, core: Core, manual: Bool, inApp: Bool = true, wait: Int64? = nil) {
+    /// the system begins it (a Retry-After hint; a hold kept for the path is merged by max).
+    /// `fallback`: the local delay, used only when there is no hint and no hold. Each new request
+    /// is signed now (PA-DL1); a delayed one is signed again when the system begins it. A resumed
+    /// task sends the request kept in its resume data: when its PA-Time is too old the reply is
+    /// 401 "clock skew", and the file starts again at once with a fresh request
+    /// (FileFlow.signAgain, not an attempt).
+    func startDownload(_ id: Int64, core: Core, manual: Bool, inApp: Bool = true, wait: Int64? = nil, fallback: Int64? = nil) {
         guard let f = try? core.store.file(id), let ref = f.ref else { return }
         guard FileRules.fileURLOK(ref.url), let url = URL(string: ref.url) else {
             var g = f
@@ -327,7 +329,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
             task = s.downloadTask(with: req)
         }
         task.taskDescription = String(id) + (resumed ? Self.resumeMark : "")
-        let w = max(wait ?? 0, holdLeft("GET", url))
+        let hold = holdLeft("GET", url)
+        let w = wait != nil || hold > 0 ? max(wait ?? 0, hold) : (fallback ?? 0)
         if w > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: Double(min(w, Int64(APIReply.maxWait)))) }
         guard (try? core.fileDownloadStarts(id, task: Self.taskKey(s, task), manual: manual)) == true else {
             task.cancel()
@@ -420,11 +423,11 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         let used = Int64((try? core.store.file(id))?.attempts ?? 1)
         switch next {
         case .again?, .signAgain?: startDownload(id, core: core, manual: false)
-        case .retry(let w)?: startDownload(id, core: core, manual: false, wait: w ?? 30 * max(used, 1))
+        case .retry(let w)?: startDownload(id, core: core, manual: false, wait: w, fallback: 30 * max(used, 1))
         case nil:
             // no reply: a take-over starts here at once, a transport error after a wait
             if let f = try? core.store.file(id), f.state == "pending" {
-                startDownload(id, core: core, manual: false, wait: cancelled ? nil : 30 * max(used, 1))
+                startDownload(id, core: core, manual: false, fallback: cancelled ? nil : 30 * max(used, 1))
             }
         default: break
         }
@@ -509,10 +512,11 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         return f.id
     }
 
-    /// One upload try, signed now, from the blob file.
-    func startUpload(_ id: Int64, core: Core, wait: Int64? = nil) {
+    /// One upload try, signed now, from the blob file. `wait`: a Retry-After hint; `fallback`: the
+    /// local delay, used only when there is no hint and no hold kept for the path.
+    func startUpload(_ id: Int64, core: Core, wait: Int64? = nil, fallback: Int64? = nil) {
         // a send the user starts while the relay server asked to wait fails with that wait named
-        if wait == nil, let f = try? core.store.file(id), let u = URL(string: APIClient.defaultBase.absoluteString + "/v1/file") {
+        if wait == nil, fallback == nil, let f = try? core.store.file(id), let u = URL(string: APIClient.defaultBase.absoluteString + "/v1/file") {
             let left = holdLeft("POST", u)
             if left > 0 {
                 let text = Self.sendFailedText(f.name) + "\n" + ErrorCopy.Reason.rateLimited(waitMs: Int(left) * 1000).line
@@ -533,7 +537,8 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         let s = session(sid)
         let task = s.uploadTask(with: r, fromFile: dir.appendingPathComponent(f.blobName))
         task.taskDescription = String(id)
-        let w = max(wait ?? 0, holdLeft("POST", req.url))
+        let hold = holdLeft("POST", req.url)
+        let w = wait != nil || hold > 0 ? max(wait ?? 0, hold) : (fallback ?? 0)
         if w > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: Double(min(w, Int64(APIReply.maxWait)))) }
         var g = f
         g.task = Self.taskKey(s, task)
@@ -575,7 +580,7 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         }
         switch next {
         case .uploaded?: finishSend(e.id, core: core)
-        case .resubmit(let w)?: startUpload(e.id, core: core, wait: w ?? 1)
+        case .resubmit(let w)?: startUpload(e.id, core: core, wait: w, fallback: 1)
         case .final(let c, let t)?:
             let name = (try? core.store.file(e.id))?.name ?? ""
             try? core.fileSendFailed(e.id, dir: dir, code: c, text: t)
