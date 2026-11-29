@@ -2042,7 +2042,10 @@ class Stream:
 
     def next(self, deadline=None):
         """Next push plaintext, or None at the deadline (poll: at the end of the cache).
-        Reconnects from the last message id (listen: on the schedule of the first connect; else backoff 1..60 s)."""
+        Reconnects from the last message id. listen: a drop or failed connect retries at once; each further failure
+        in a row waits listen_wait (10 s, doubling to 1 hour); the Retry-After of an error reply replaces that wait
+        (push_wait). Else: a dropped stream or failed connect waits backoff 1, 2, 4 ... 60 s, reset by a push;
+        a read timeout reconnects at once."""
         while deadline is None or time.time() < deadline:
             if self.resp is None:
                 if self.listen:
