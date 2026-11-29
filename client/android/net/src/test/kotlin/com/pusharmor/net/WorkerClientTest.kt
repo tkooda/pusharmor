@@ -168,7 +168,20 @@ class WorkerClientTest {
         server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "2000000000").setBody("{\"error\":\"rate limited\"}"))
         assertEquals(604800L, (client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
         repeat(4) { server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "-5").setBody("{\"error\":\"rate limited\"}")) }
-        assertEquals(0L, (client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
+        assertNull((client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
+    }
+
+    @Test fun zeroNegativeOrGarbageRetryAfterIsNoHint() {
+        for (v in listOf("0", "-5", "soon", "")) {
+            slept.clear()
+            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", v).setBody("{\"error\":\"rate limited\"}"))
+            server.enqueue(ok())
+            assertTrue(client.send(mapOf("x" to "M")) is ApiResult.Ok)
+            assertEquals("value '$v'", listOf(500L), slept) // the client's own first step
+        }
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0").setBody("{\"error\":\"rate limited\"}"))
+        repeat(4) { server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\"}")) }
+        assertNull((client.send(mapOf("x" to "M")) as ApiResult.Http).retryAfter)
     }
 
     private class MapHints : WaitHints {

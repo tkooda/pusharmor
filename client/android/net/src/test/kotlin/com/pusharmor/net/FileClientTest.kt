@@ -213,6 +213,13 @@ class FileClientTest {
         assertEquals(FileClient.Fetch.Retry(604800), client.fetch(ref(), "a.pdf", part))
     }
 
+    @Test fun zeroNegativeOrGarbageFetchHintIsNoHint() {
+        for (v in listOf("0", "-5", "soon")) {
+            server.enqueue(status(503).setHeader("Retry-After", v))
+            assertEquals(v, FileClient.Fetch.Retry(null), client.fetch(ref(), "a.pdf", part))
+        }
+    }
+
     @Test fun fetchHintBlocksTheSameUrlUntilItEnds() {
         val h = MapHints()
         val c = hinted(h)

@@ -155,8 +155,8 @@ class WorkerClient(
                     code = r.code
                     val text = r.body?.let { readCapped(it) }.orEmpty()
                     val json = try { Json.parseToJsonElement(text) as? JsonObject } catch (e: Exception) { null }
-                    // Only the Retry-After header; clamped to 0..7 days, so a bad value cannot hold a call back for ever.
-                    retryAfter = r.header("Retry-After")?.toLongOrNull()?.coerceIn(0L, 604_800L)
+                    // Only the Retry-After header; a positive value clamped to 7 days; 0, negative, or garbage is no hint, so a bad value cannot hold a call back for ever.
+                    retryAfter = r.header("Retry-After")?.toLongOrNull()?.takeIf { it > 0 }?.coerceAtMost(604_800L)
                     retryAfter?.takeIf { it > 0 }?.let { hints.set(path, now() + it * 1000) }
                     Reply(r.code, json, retryAfter)
                 }
