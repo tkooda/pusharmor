@@ -173,15 +173,17 @@ class WorkerClient(
             if (once || !retry) return reply
             if (reply == null || reply.status in 500..599) {
                 if (faults >= FAULT_RETRY_MS.size) return reply
-                val w = maxOf(FAULT_RETRY_MS[faults], (retryAfter ?: 0) * 1000)
-                if (w > FAULT_RETRY_MS[faults] && now() - start + w > BUDGET_MS) return reply
+                // a Retry-After replaces the local wait, shorter or longer
+                val hint = retryAfter?.takeIf { it > 0 }?.times(1000)
+                val w = hint ?: FAULT_RETRY_MS[faults]
+                if (hint != null && now() - start + w > BUDGET_MS) return reply
                 onRetry?.invoke(faults + 2)
                 faults++
                 sleep(w)
                 continue
             }
             if (reply.status != 429 || attempt >= BACKOFF_MS.size) return reply
-            val wait = maxOf(BACKOFF_MS[attempt], (retryAfter ?: 0) * 1000)
+            val wait = retryAfter?.takeIf { it > 0 }?.times(1000) ?: BACKOFF_MS[attempt]
             if (now() - start + wait > BUDGET_MS) return reply
             sleep(wait)
             attempt++

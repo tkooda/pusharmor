@@ -124,6 +124,26 @@ class WorkerClientTest {
         assertEquals(listOf(2000L), slept)
     }
 
+    @Test fun retryAfterShorterThanTheStepIsTheWait() {
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\"}"))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":\"rate limited\"}"))
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "1").setBody("{\"error\":\"rate limited\"}"))
+        server.enqueue(ok())
+        assertTrue(client.send(mapOf("x" to "M")) is ApiResult.Ok)
+        assertEquals(listOf(500L, 1500L, 1000L), slept) // 1 s from the server, not the 3 s step
+        slept.clear()
+        server.enqueue(MockResponse().setResponseCode(503).setBody("{\"error\":\"busy\"}"))
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "1").setBody("{\"error\":\"busy\"}"))
+        server.enqueue(ok())
+        assertTrue(client.send(mapOf("x" to "M")) is ApiResult.Ok)
+        assertEquals(listOf(1000L, 1000L), slept) // 1 s from the server, not the 3 s step
+        slept.clear()
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "5").setBody("{\"error\":\"busy\"}"))
+        server.enqueue(ok())
+        assertTrue(client.send(mapOf("x" to "M")) is ApiResult.Ok)
+        assertEquals(listOf(5000L), slept)
+    }
+
     @Test fun rateLimitTextIsPlainSentence() {
         assertEquals("Too many tries. Try again in 60 seconds.", ErrorText.reason(ApiResult.Http(429, "rate limited", null)))
         assertEquals("Too many tries. Try again in 2 minutes.", ErrorText.tooMany(120))

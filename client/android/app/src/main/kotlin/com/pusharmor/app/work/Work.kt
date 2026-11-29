@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
 /** WorkManager only (section 10): pair sends, coalesced GET /peers, reconcile, token PATCH, daily local purge. */
 object Work {
     const val FETCH_WINDOW_MS = 60_000L
-    /** A background retry waits 30 s, doubling each time up to 1 hour, and never less than the stored Retry-After. */
+    /** A background retry waits 30 s, doubling each time up to 1 hour; a stored Retry-After replaces that wait. */
     const val RETRY_START_MS = 30_000L
     const val RETRY_MAX_MS = 3_600_000L
     /** Time from the first failure after which a background retry stops (the next app open, user action, or push starts it again). */
@@ -46,7 +46,7 @@ object Work {
     fun next(first: Long, n: Int, now: Long, hintUntil: Long, limitMs: Long): Next? {
         val f = if (first == 0L) now else first
         if (now - f >= limitMs) return null
-        return Next(f, n + 1, maxOf(backoffMs(n), hintUntil - now))
+        return Next(f, n + 1, if (hintUntil > now) hintUntil - now else backoffMs(n))
     }
 
     /** Time since the first failure of this job, 0 on its first run. */

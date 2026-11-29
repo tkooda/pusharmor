@@ -5,7 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** A background retry doubles from 30 s up to 1 hour, never runs before the stored wait, and stops a set time after the first failure. */
+/** A background retry doubles from 30 s up to 1 hour, waits exactly a stored wait in its place, and stops a set time after the first failure. */
 class BackgroundRetryTest {
     private val now = 1_761_300_000_000L
 
@@ -14,9 +14,10 @@ class BackgroundRetryTest {
         assertEquals(3_600_000L, Work.backoffMs(500))
     }
 
-    @Test fun neverBeforeTheStoredWait() {
+    @Test fun storedWaitReplacesTheBackoff() {
         assertEquals(600_000L, Work.next(0, 0, now, now + 600_000, Work.GIVE_UP_MS)!!.delayMs)
-        assertEquals(60_000L, Work.next(now - 30_000, 1, now, now + 5_000, Work.GIVE_UP_MS)!!.delayMs)
+        // a stored wait shorter than the 60 s step is still the wait
+        assertEquals(5_000L, Work.next(now - 30_000, 1, now, now + 5_000, Work.GIVE_UP_MS)!!.delayMs)
         assertEquals(30_000L, Work.next(0, 0, now, now - 5_000, Work.GIVE_UP_MS)!!.delayMs)
     }
 
