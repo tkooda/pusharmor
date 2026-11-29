@@ -107,12 +107,13 @@ public struct APIReply: Sendable {
     public static let maxWait = 604800
     let headerRetry: Int?
 
-    /// A Retry-After header value in whole seconds; nil when absent or not a plain integer
-    /// (an HTTP date is not used).
+    /// A Retry-After header value in whole seconds; nil when absent, zero, or not a plain integer
+    /// (an HTTP date is not used): no hint, so the caller uses its own delay.
     public static func parseRetryHeader(_ s: String?) -> Int? {
         guard let t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty,
               t.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return nil }
-        return Int(t) ?? Int.max
+        let n = Int(t) ?? Int.max
+        return n > 0 ? n : nil
     }
     /// The largest legal Worker reply is GET /v1/peers: at most 256 devices, each under 1500
     /// chars with a name entry of at most 1024 (MAX_NAME_ENTRY), plus "removed", stored under

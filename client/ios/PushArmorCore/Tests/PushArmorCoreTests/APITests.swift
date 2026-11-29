@@ -25,6 +25,12 @@ final class APITests: XCTestCase {
     func testExtremeRetryAfterIsClamped() async {
         func ra(_ v: String) -> Int? { APIReply(status: 429, body: Data("{}".utf8), retryAfterHeader: v).retryAfter }
         XCTAssertNil(ra("-5"))
+        XCTAssertNil(ra("0"))
+        XCTAssertNil(ra("00"))
+        XCTAssertNil(ra("abc"))
+        XCTAssertNil(ra(""))
+        XCTAssertNil(APIReply.parseRetryHeader("0"))
+        XCTAssertEqual(APIReply.parseRetryHeader("1"), 1)
         XCTAssertEqual(ra("9223372036854775807"), 604800)
         XCTAssertEqual(ra("99999999999999999999999"), 604800)
         XCTAssertNil(ra("Wed, 21 Oct 2026 07:28:00 GMT"))
@@ -39,18 +45,18 @@ final class APITests: XCTestCase {
         XCTAssertEqual(RetryPolicy.delay(retriesDone: 1, status: 503, retryAfter: 1, elapsed: 0), 1)
         XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 503, retryAfter: 0, elapsed: 0), 0)
         XCTAssertNil(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: 259200, elapsed: 0))
-        XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: ra("0"), elapsed: 0), 0)
+        XCTAssertEqual(RetryPolicy.delay(retriesDone: 0, status: 429, retryAfter: ra("0"), elapsed: 0), 0.5)
         let w = FakeWorker(), rec = Recorder()
         let api = client(w, rec)
         w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\"}", retryAfter: "0")
         w.script("POST", "/v1/auth/email", 200, "{\"request_token\":\"rt\"}")
         let r = await AuthClient(api: api).emailStart(email: "a@b.com", signPub: SoftwareSigner().publicKey, purpose: .register, turnstile: "t")
         XCTAssertEqual(r, .requestToken("rt"))
-        XCTAssertEqual(rec.sleeps, [0])
+        XCTAssertEqual(rec.sleeps, [0.5])
         w.script("POST", "/v1/auth/email", 429, "{\"error\":\"rate limited\"}", retryAfter: "9223372036854775807")
         let r2 = await AuthClient(api: api).emailStart(email: "a@b.com", signPub: SoftwareSigner().publicKey, purpose: .register, turnstile: "t")
         XCTAssertEqual(r2, .rateLimited(604800))
-        XCTAssertEqual(rec.sleeps, [0])
+        XCTAssertEqual(rec.sleeps, [0.5])
     }
 
     /// a body over the largest legal reply size is not parsed; one at the cap is.
