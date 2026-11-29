@@ -165,16 +165,17 @@ public enum S {
     }
     /// Over this wait, an error names the local time the wait ends instead of the length.
     public static let longWaitMs = 3_600_000
-    /// The local time `ms` from `now`: the time of day, with the date when it is not today.
-    public static func localTime(afterMs ms: Int, now: Date = Date(), calendar: Calendar = .current,
-                                 locale: Locale = .current, timeZone: TimeZone = .current) -> String {
-        let end = now.addingTimeInterval(Double(ms) / 1000)
-        let f = DateFormatter()
-        f.locale = locale
-        f.timeZone = timeZone
-        f.timeStyle = .short
-        f.dateStyle = calendar.isDate(end, inSameDayAs: now) ? .none : .short
-        return f.string(from: end)
+    /// The local time `ms` from `now` as "Mon, Nov 30th @ 10:00 am": fixed English, the same on every client.
+    public static func localTime(afterMs ms: Int, now: Date = Date(), calendar: Calendar = Calendar(identifier: .gregorian),
+                                 timeZone: TimeZone = .current) -> String {
+        var cal = calendar
+        cal.timeZone = timeZone
+        let c = cal.dateComponents([.weekday, .month, .day, .hour, .minute], from: now.addingTimeInterval(Double(ms) / 1000))
+        let d = c.day!, h = c.hour!, m = c.minute!
+        let suf = (11...13).contains(d % 100) ? "th" : [1: "st", 2: "nd", 3: "rd"][d % 10] ?? "th"
+        let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][c.weekday! - 1]
+        let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][c.month! - 1]
+        return "\(day), \(month) \(d)\(suf) @ \((h + 11) % 12 + 1):\(m < 10 ? "0" : "")\(m) \(h < 12 ? "am" : "pm")"
     }
     /// Send button label: the label alone, or "Send code in 42 seconds" while the countdown runs.
     public static func sendLabel(_ label: String, leftMs: Int) -> String { leftMs > 0 ? label + " in " + wait(ms: leftMs) : label }

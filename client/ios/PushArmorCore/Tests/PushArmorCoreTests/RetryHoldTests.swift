@@ -86,12 +86,32 @@ final class RetryHoldTests: XCTestCase {
     func testLongWaitNamesTheTime() {
         let now = Date(timeIntervalSince1970: 1761300000)
         let utc = TimeZone(identifier: "UTC")!
-        let t = S.localTime(afterMs: 7_200_000, now: now, locale: Locale(identifier: "en_US"), timeZone: utc)
-        XCTAssertFalse(t.isEmpty)
+        let t = S.localTime(afterMs: 7_200_000, now: now, timeZone: utc)
+        XCTAssertEqual(t, "Fri, Oct 24th @ 12:00 pm")
         XCTAssertTrue(ErrorCopy.Reason.rateLimited(waitMs: 7_200_000).line.hasPrefix("The relay server asked to wait. Try again after "))
         XCTAssertTrue(ErrorCopy.Reason.rateLimited(waitMs: 3_600_001).line.hasPrefix("The relay server asked to wait. Try again after "))
         XCTAssertEqual(ErrorCopy.Reason.rateLimited(waitMs: 3_600_000).line, "Too many tries. Try again in 60 minutes.")
         XCTAssertEqual(ErrorCopy.Reason.rateLimited(waitMs: 42_000).line, "Too many tries. Try again in 42 seconds.")
+    }
+
+    /// the end of a long wait reads as weekday, month, ordinal day, and 12-hour time.
+    func testWaitEndReadsAsWeekdayMonthOrdinalDayAnd12HourTime() {
+        let utc = TimeZone(identifier: "UTC")!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = utc
+        func at(_ d: Int, _ h: Int, _ m: Int) -> String {
+            let now = cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h, minute: m))!
+            return S.localTime(afterMs: 0, now: now, calendar: cal, timeZone: utc)
+        }
+        for (d, suf) in [(1, "st"), (2, "nd"), (3, "rd"), (4, "th"), (11, "th"), (12, "th"), (13, "th"), (21, "st"), (22, "nd"), (23, "rd"), (31, "st")] {
+            XCTAssertEqual(at(d, 9, 5).components(separatedBy: ", ")[1], "Dec \(d)\(suf) @ 9:05 am")
+        }
+        XCTAssertEqual(at(1, 12, 0), "Tue, Dec 1st @ 12:00 pm")
+        XCTAssertEqual(at(2, 0, 0), "Wed, Dec 2nd @ 12:00 am")
+        XCTAssertEqual(at(3, 23, 59), "Thu, Dec 3rd @ 11:59 pm")
+        XCTAssertEqual(at(3, 7, 30), "Thu, Dec 3rd @ 7:30 am")
+        let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10))!
+        XCTAssertEqual(S.localTime(afterMs: 172_800_000, now: now, calendar: cal, timeZone: utc), "Mon, Nov 30th @ 10:00 am")
     }
 
     /// a Retry-After on a 200 reply is kept, and holds the path for any method.
