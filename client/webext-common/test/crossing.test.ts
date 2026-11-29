@@ -185,6 +185,14 @@ async function unlisted() {
   return { clock, w, a, b };
 }
 
+test("a commit held during a fetch wait shorter than 30 s sets the fetch alarm at the wait end", async () => {
+  const { clock, w, a, b } = await unlisted();
+  await a.p.storageLocal.set({ [NET_NOT_BEFORE]: clock.t + 5_000 });
+  await b.e.pairStart(a.id);
+  await deliver(w, a);
+  assert.equal(a.p.alarms.get("fetch"), clock.t + 5_000);
+});
+
 test("commit from an unlisted sender during a fetch wait is kept and answered after the next fetch", async () => {
   const { clock, w, a, b } = await unlisted();
   await a.p.storageLocal.set({ [NET_NOT_BEFORE]: clock.t + 60_000 });

@@ -787,7 +787,7 @@ export class Engine {
     if (!e || e.role !== "N" || e.state !== "committed") return;
     const t = now(this.p);
     if (e.not_before && t < e.not_before) {
-      this.p.alarmAt("pair:" + x, Math.max(e.not_before, t + 30_000));
+      this.p.alarmAt("pair:" + x, e.not_before);
       return;
     }
     await this.sendStored(x, "commit", self);
@@ -798,7 +798,8 @@ export class Engine {
     const next = [...held.filter((h) => h.from !== from), { from, c_N: b64urlEncode(cN), src }].slice(-MAX_OPEN_ENTRIES);
     await this.p.storageLocal.set({ [PAIR_HELD]: next });
     await this.db.setMeta("fetch_pending", true);
-    this.p.alarmAt("fetch", Math.max(await this.netNotBefore(), now(this.p) + 30_000));
+    const nb = await this.netNotBefore();
+    this.p.alarmAt("fetch", nb > now(this.p) ? nb : now(this.p) + 30_000); // a server wait wins over the local 30 s
   }
 
   /** Held commits, decided again after a GET /peers that ran (an unlisted sender is dropped then). */
@@ -834,7 +835,7 @@ export class Engine {
     const peer = await this.db.peer(from);
     if (!self || !e || e.role !== "X" || !e.authorized || !peer) return null;
     if (e.not_before && now(this.p) < e.not_before) {
-      this.p.alarmAt("pair:" + from, Math.max(e.not_before, now(this.p) + 30_000));
+      this.p.alarmAt("pair:" + from, e.not_before);
       return { result: "429", err: this.heldError(e.not_before) }; // a tap shows why nothing was sent
     }
     let msg = e.msg;
@@ -896,7 +897,7 @@ export class Engine {
       if (e.status === 426) return { result: UPDATE_REQUIRED };
       if (e.status === 401 && e.error === "unknown peer") await this.removalSignal("removed");
       if ((e.status === 429 || e.status === 503) && e.retryAfter !== null) {
-        return { result: String(e.status), notBefore: now(this.p) + Math.max(30, e.retryAfter) * 1000 };
+        return { result: String(e.status), notBefore: now(this.p) + e.retryAfter * 1000 };
       }
       return { result: e.status === 0 ? "network" : String(e.status) + (e.error ? " " + e.error : "") };
     }
@@ -1039,7 +1040,7 @@ export class Engine {
     const t = now(this.p);
     if (e.last_send && t - e.last_send < SEND_AGAIN_MS) return;
     if (e.not_before && t < e.not_before) {
-      this.p.alarmAt("pair:" + x, Math.max(e.not_before, t + 30_000));
+      this.p.alarmAt("pair:" + x, e.not_before);
       throw this.heldError(e.not_before);
     }
     if (e.state === "committed") this.pairSent(await this.sendStored(x, "commit", self));
@@ -1053,7 +1054,7 @@ export class Engine {
     const t = now(this.p);
     if (!self || !e || !noReply(e, t)) return;
     if (e.not_before && t < e.not_before) {
-      this.p.alarmAt("pair:" + x, Math.max(e.not_before, t + 30_000));
+      this.p.alarmAt("pair:" + x, e.not_before);
       throw this.heldError(e.not_before);
     }
     await this.p.storageLocal.set({ [pairKeyOf(x)]: { ...e, wait_from: t } satisfies PairEntry });
@@ -1400,7 +1401,7 @@ export class Engine {
     const nb = await this.netNotBefore();
     if (now(this.p) < nb) {
       await this.db.setMeta("fetch_pending", true);
-      this.p.alarmAt("fetch", Math.max(nb, now(this.p) + 30_000));
+      this.p.alarmAt("fetch", nb);
       return false;
     }
     await this.db.setMeta("last_fetch", now(this.p));
@@ -1552,11 +1553,11 @@ export class Engine {
     await this.pushWorked();
   }
 
-  /** Sets the "pushretry" alarm wait ms ahead, or later when the relay server asked for a longer wait on the PATCH. */
+  /** Sets the "pushretry" alarm wait ms ahead, or at the end of the wait the relay server asked for on the PATCH. */
   private async pushRetryAt(wait: number): Promise<void> {
     const self = await this.self();
     const hint = self ? await this.api.hintLeftMs("/peers/" + self.id) : 0;
-    this.p.alarmAt("pushretry", now(this.p) + Math.max(wait, hint));
+    this.p.alarmAt("pushretry", now(this.p) + (hint > 0 ? hint : wait));
   }
 
   /** The "pushretry" alarm: PATCH again; a refusal here counts toward the issue. */

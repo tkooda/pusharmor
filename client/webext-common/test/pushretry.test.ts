@@ -28,3 +28,17 @@ test("refused push updates from popup opens do not count toward the relay notice
   await a.e.onPushRetryAlarm();
   assert.equal((await new Rpc(a.e).state()).pushIssue, "relay");
 });
+
+test("a Retry-After shorter than the first push retry delay sets the retry alarm at the wait end", async () => {
+  const clock = new Clock();
+  const w = new MockWorker(clock);
+  const a = await device(w, clock);
+  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 503, body: { error: "busy" }, headers: { "Retry-After": "5" }, times: 99 });
+  const hints: Record<string, number> = {};
+  const deps = (a.e as unknown as { api: { d: Record<string, unknown> } }).api.d; // the shell stores hints; the harness does not
+  deps.getHints = async () => ({ ...hints });
+  deps.setHints = async (h: Record<string, number>) => void Object.assign(hints, h);
+  a.p.sub = null;
+  await a.e.onPopupOpen();
+  assert.equal(a.p.alarms.get("pushretry"), clock.t + 5_000);
+});

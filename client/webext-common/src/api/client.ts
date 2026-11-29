@@ -138,8 +138,7 @@ export class Api {
         if (!(e instanceof ApiError) || opts.noRetry) throw e;
         if (e.status === 429) {
           if (busy >= RETRY_DELAYS_MS.length) throw e;
-          let wait = RETRY_DELAYS_MS[busy]!;
-          if (e.retryAfter !== null) wait = Math.max(wait, e.retryAfter * 1000);
+          const wait = e.retryAfter !== null ? e.retryAfter * 1000 : RETRY_DELAYS_MS[busy]!; // a server hint wins over the local delay
           if (this.d.now() - start + wait > RETRY_BUDGET_MS) throw e;
           busy++;
           await this.d.sleep(wait);
@@ -147,7 +146,8 @@ export class Api {
           if (down >= SERVER_RETRY_DELAYS_MS.length) throw e;
           if (e.retryAfter !== null && e.retryAfter * 1000 > SERVER_RETRY_DELAYS_MS[down]!) throw e; // the hint is stored; no early repeat
           await opts.onRetry?.(down + 2);
-          await this.d.sleep(SERVER_RETRY_DELAYS_MS[down++]!);
+          await this.d.sleep(e.retryAfter !== null ? e.retryAfter * 1000 : SERVER_RETRY_DELAYS_MS[down]!);
+          down++;
         } else throw e;
       }
     }

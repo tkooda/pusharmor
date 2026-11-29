@@ -873,6 +873,27 @@ test("Retry-After on an automatic reply: not_before stored, earlier triggers do 
   assert.equal(w.queue.length, 1);
 });
 
+test("a Retry-After shorter than 30 s on a pairing reply is the wait, and the alarm is at its end", async () => {
+  const { w, a, b, clock } = await setup();
+  await refresh(a, b);
+  await a.e.pairStart(b.id);
+  w.inject.push({ match: new RegExp("POST /v1/pair/" + a.id + "$"), status: 503, body: { error: "busy" }, headers: { "Retry-After": "5" }, times: 1 });
+  await deliver(w, b);
+  const e = (await getEntry(b.p.storageLocal, a.id))!;
+  assert.equal(e.not_before, clock.t + 5_000);
+  b.p.alarms.delete("pair:" + a.id);
+  await assert.rejects(b.e.pairReplyTap(a.id)); // held: nothing sent, the tap shows the wait
+  assert.equal(b.p.alarms.get("pair:" + a.id), e.not_before);
+});
+
+test("a fetch during a relay server wait shorter than 30 s sets the fetch alarm at the wait end", async () => {
+  const { a, clock } = await setup();
+  await a.p.storageLocal.set({ net_not_before: clock.t + 5_000 });
+  a.p.alarms.delete("fetch");
+  await a.e.fetchPeersNow();
+  assert.equal(a.p.alarms.get("fetch"), clock.t + 5_000);
+});
+
 test("an automatic reply that did not go through is sent again by itself 15 s later, then backs off", async () => {
   const { w, a, b, clock } = await setup();
   await refresh(a, b);

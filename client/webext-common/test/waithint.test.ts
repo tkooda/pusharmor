@@ -38,6 +38,15 @@ test("the Retry-After header is the wait; a JSON retry_after alone is not", asyn
   assert.deepEqual(j.hints, {});
 });
 
+test("a Retry-After shorter than the local retry delay is the wait, on 429 and on 5xx", async () => {
+  const busy = mk([{ status: 429, headers: { "Retry-After": "1" } }, { status: 429, headers: { "Retry-After": "1" } }, { status: 429, headers: { "Retry-After": "1" } }, { status: 200 }]);
+  await busy.mkApi().call("GET", "/peers", {});
+  assert.deepEqual(busy.sleeps, [1000, 1000, 1000]); // not the local 500, 1500, 3000 floor-raised
+  const down = mk([{ status: 503, headers: { "Retry-After": "1" } }, { status: 503, headers: { "Retry-After": "1" } }, { status: 200 }]);
+  await down.mkApi().call("GET", "/peers", {});
+  assert.deepEqual(down.sleeps, [1000, 1000]); // not the local 3000 on the second try
+});
+
 test("a wait hint on any status keeps the path unused until it passes, also in a new Api (restart)", async () => {
   const t = mk([{ status: 500, headers: { "Retry-After": "600" } }, { status: 200 }]);
   await assert.rejects(t.mkApi().call("GET", "/peers", {}), (e: unknown) => e instanceof ApiError && e.status === 500 && e.retryAfter === 600);
