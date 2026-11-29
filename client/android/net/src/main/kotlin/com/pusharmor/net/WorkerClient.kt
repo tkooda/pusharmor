@@ -415,10 +415,17 @@ object ErrorText {
     /** HTTP 429: "Too many tries. Try again in 2 minutes." or "... in 30 seconds.". */
     fun tooMany(seconds: Long, nowMs: Long = System.currentTimeMillis(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
         if (seconds <= 3600) return "Too many tries. Try again in ${wait(seconds * 1000)}."
-        // a long wait: the local time it ends, with the weekday when it is not today
-        val end = java.time.Instant.ofEpochMilli(nowMs + seconds * 1000).atZone(zone)
-        val day = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-        val at = java.time.format.DateTimeFormatter.ofPattern(if (end.toLocalDate() == day) "HH:mm" else "EEE MMM d HH:mm", java.util.Locale.US).format(end)
-        return "The relay server asked to wait. Try again after $at."
+        // a long wait: the local time it ends
+        return "The relay server asked to wait. Try again after ${waitEnd(java.time.Instant.ofEpochMilli(nowMs + seconds * 1000).atZone(zone))}."
+    }
+
+    /** A local time as "Mon, Nov 30th @ 10:00 am": fixed English, the same on every client. */
+    fun waitEnd(t: java.time.ZonedDateTime): String {
+        val d = t.dayOfMonth
+        val suf = if (d % 100 in 11..13) "th" else when (d % 10) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
+        val day = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[t.dayOfWeek.value - 1]
+        val month = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[t.monthValue - 1]
+        val h = t.hour
+        return "$day, $month $d$suf @ ${(h + 11) % 12 + 1}:${t.minute.toString().padStart(2, '0')} ${if (h < 12) "am" else "pm"}"
     }
 }

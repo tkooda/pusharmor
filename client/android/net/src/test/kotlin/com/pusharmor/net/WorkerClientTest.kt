@@ -212,9 +212,20 @@ class WorkerClientTest {
     @Test fun longWaitTextNamesTheEndTime() {
         val z = java.time.ZoneId.of("UTC")
         val t = java.time.ZonedDateTime.of(2026, 11, 28, 10, 0, 0, 0, z).toInstant().toEpochMilli()
-        assertEquals("The relay server asked to wait. Try again after 13:00.", ErrorText.tooMany(10_800, t, z))
-        assertEquals("The relay server asked to wait. Try again after Mon Nov 30 10:00.", ErrorText.tooMany(172_800, t, z))
+        assertEquals("The relay server asked to wait. Try again after Sat, Nov 28th @ 1:00 pm.", ErrorText.tooMany(10_800, t, z))
+        assertEquals("The relay server asked to wait. Try again after Mon, Nov 30th @ 10:00 am.", ErrorText.tooMany(172_800, t, z))
         assertEquals("Too many tries. Try again in 60 minutes.", ErrorText.tooMany(3600, t, z))
+    }
+
+    @Test fun waitEndReadsAsWeekdayMonthOrdinalDayAnd12HourTime() {
+        val z = java.time.ZoneId.of("UTC")
+        fun at(d: Int, h: Int, m: Int) = ErrorText.waitEnd(java.time.ZonedDateTime.of(2026, 12, d, h, m, 0, 0, z))
+        for ((d, suf) in listOf(1 to "st", 2 to "nd", 3 to "rd", 4 to "th", 11 to "th", 12 to "th", 13 to "th", 21 to "st", 22 to "nd", 23 to "rd", 31 to "st"))
+            assertEquals("Dec $d$suf @ 9:05 am", at(d, 9, 5).substringAfter(", "))
+        assertEquals("Tue, Dec 1st @ 12:00 pm", at(1, 12, 0))
+        assertEquals("Wed, Dec 2nd @ 12:00 am", at(2, 0, 0))
+        assertEquals("Thu, Dec 3rd @ 11:59 pm", at(3, 23, 59))
+        assertEquals("Thu, Dec 3rd @ 7:30 am", at(3, 7, 30))
     }
 
     @Test fun every5xxTriedThreeTimesOneThenThreeSecondsApart() {
