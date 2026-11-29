@@ -273,6 +273,11 @@ test("upload: 2 automatic retries, signed again, one PA-Send-ID", async () => {
   // quota and pause are final at once
   const dd3 = deps([jsonRes(429, { error: "file quota" }, { "Retry-After": "7200" })], []);
   await assert.rejects(uploadFile(dd3, await signer(), blob, sha, "I-xwGS2DtHwwWlinkK6-dQ"), (e: FileError) => e.code === "quota" && e.text === "You reached your file limit. Try again in 2 hours");
+  // a wait over 60 s is not slept: up to an hour names its length, longer names the time it ends
+  const ddw1 = deps([jsonRes(500, {}, { "Retry-After": "120" })], []);
+  await assert.rejects(uploadFile(ddw1, await signer(), blob, sha, "I-xwGS2DtHwwWlinkK6-dQ"), (e: FileError) => e.code === "failed" && e.text === "Too many tries. Try again in 2 minutes.");
+  const ddw2 = deps([jsonRes(500, {}, { "Retry-After": "7200" })], []);
+  await assert.rejects(uploadFile(ddw2, await signer(), blob, sha, "I-xwGS2DtHwwWlinkK6-dQ"), (e: FileError) => e.code === "failed" && (e.text ?? "").startsWith("The relay server asked to wait. Try again after "));
   // clock skew: signed again with the new offset, not counted
   const calls4: { url: string; init: RequestInit }[] = [];
   const dd4 = deps([jsonRes(401, { error: "clock skew" }, { "PA-Epoch": "1795319532" }), jsonRes(201, OK201)], calls4);
@@ -327,6 +332,10 @@ test("download: Range resume, sha256 check, one re-download", async () => {
   // damaged once, then good
   const dd3 = deps([new Response(buf(bad), { status: 200 }), new Response(buf(blob), { status: 200 })], []);
   assert.equal((await downloadFile(dd3, DL, store, "r3", f, { n: 0 })).size, blob.length);
+
+  // a wait over 60 s: up to an hour names its length, longer names the time it ends
+  await assert.rejects(downloadFile(deps([jsonRes(500, {}, { "Retry-After": "120" })], []), DL, store, "r3w", f, { n: 0 }), (e: FileError) => e.code === "failed" && e.text === "Too many tries. Try again in 2 minutes.");
+  await assert.rejects(downloadFile(deps([jsonRes(500, {}, { "Retry-After": "7200" })], []), DL, store, "r3w", f, { n: 0 }), (e: FileError) => e.code === "failed" && (e.text ?? "").startsWith("The relay server asked to wait. Try again after "));
 
   // 404 before expires -> Deleted; 410 -> Expired
   await assert.rejects(downloadFile(deps([jsonRes(404, {})], []), DL, store, "r4", f, { n: 0 }), (e: FileError) => e.code === "deleted");

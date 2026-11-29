@@ -3,6 +3,8 @@
 // signed again; Range resume into the file store, sha256 of the blob checked
 // right after the last byte).
 import { relayWaitText } from "../model/filerules.ts";
+import { formatWait } from "../model/signin.ts";
+import { R } from "../core/texts.ts";
 import { b64urlEncode } from "../crypto/b64url.ts";
 import { randomBytes } from "../crypto/bytes.ts";
 import { BLOB_OVERHEAD, MAX_FILE } from "../crypto/filecrypt.ts";
@@ -21,6 +23,8 @@ export const DOWNLOAD_TRIES = 5;
 const UPLOAD_WAITS_MS = [1000, 3000];
 /** No wait between tries is longer than this. */
 const MAX_WAIT_MS = 60_000;
+/** A wait up to an hour names its length; a longer one names the time it ends. */
+const waitText = (seconds: number, nowMs: number): string => (seconds > 3600 ? relayWaitText(seconds, nowMs) : R.rateLimited(formatWait(seconds * 1000)));
 /** One file request may take this long before it is aborted. */
 export const FILE_TIMEOUT_MS = 30 * 60 * 1000;
 /** Download bytes are stored in pieces of about this size. */
@@ -194,7 +198,7 @@ export async function uploadFile(
     const o = fileStatus("upload", r.status, r.json);
     const err = typeof r.json.error === "string" ? r.json.error : "";
     if (o.kind === "final") throw new FileError(o.code, o.text, r.status, err);
-    if (o.wait !== null && o.wait * 1000 > MAX_WAIT_MS) throw new FileError("failed", relayWaitText(o.wait, d.now()), r.status, err); // the wait is stored; no early try
+    if (o.wait !== null && o.wait * 1000 > MAX_WAIT_MS) throw new FileError("failed", waitText(o.wait, d.now()), r.status, err); // the wait is stored; no early try
     if (++tries >= UPLOAD_TRIES) throw new FileError("failed", null, r.status, err);
     await d.sleep(waitMs(o.wait, UPLOAD_WAITS_MS[tries - 1]!));
   }
@@ -321,7 +325,7 @@ async function fetchBlob(d: DownloadDeps, signer: DownloadSigner, store: FileSto
     const nowSec = Math.floor(d.now() / 1000) + (await d.getOffset());
     const o = fileStatus("download", status, json, nowSec, f.expires);
     if (o.kind === "final") throw new FileError(o.code, o.text, status, typeof json.error === "string" ? json.error : "");
-    if (o.wait !== null && o.wait * 1000 > MAX_WAIT_MS) throw new FileError("failed", relayWaitText(o.wait, d.now()), status, typeof json.error === "string" ? json.error : ""); // the wait is stored; no early try
+    if (o.wait !== null && o.wait * 1000 > MAX_WAIT_MS) throw new FileError("failed", waitText(o.wait, d.now()), status, typeof json.error === "string" ? json.error : ""); // the wait is stored; no early try
     if (++tries.n >= DOWNLOAD_TRIES) throw new FileError("failed", "Download failed", status);
     await d.sleep(waitMs(o.wait, 1000 * 2 ** tries.n));
   }
