@@ -13,9 +13,17 @@ class PairSendRetryTest {
     private val row = PairingRow(peerId = "C".repeat(40), role = PairRole.X, state = PairState.REPLIED, r = ByteArray(32), cN = ByteArray(32),
         startedAt = now, pendingMessage = "m")
 
-    @Test fun retriesBeforeTheHour() = assertFalse(PairSendWorker.exhausted(row, now, 6)) // run 6 starts about 31 min in
+    /** Start of run [k] after the first failure: the retry at once, then the WorkManager backoff 10 s, 20 s, 40 s, ... */
+    private fun startMs(k: Int) = Work.BACKOFF_START_MS * ((1L shl k) - 1)
 
-    @Test fun givesUpAfterTheHour() = assertTrue(PairSendWorker.exhausted(row, now, 7)) // run 7 starts about 63 min in
+    @Test fun retriesBeforeTheHour() = assertFalse(PairSendWorker.exhausted(row, now, 8)) // run 8 starts about 42 min in
+
+    @Test fun givesUpAfterTheHour() = assertTrue(PairSendWorker.exhausted(row, now, 9)) // run 9 starts about 85 min in
+
+    @Test fun lastRunIsTheFirstToStartAnHourIn() {
+        assertTrue(startMs(PairSendWorker.RETRY_TRIES - 1) < Work.GIVE_UP_MS)
+        assertTrue(startMs(PairSendWorker.RETRY_TRIES) >= Work.GIVE_UP_MS)
+    }
 
     @Test fun givesUpWithoutRow() = assertTrue(PairSendWorker.exhausted(null, now, 0))
 }

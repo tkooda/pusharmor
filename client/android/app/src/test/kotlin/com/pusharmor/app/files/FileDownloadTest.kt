@@ -71,6 +71,21 @@ class FileDownloadTest {
         assertEquals(FileDownload.Run.Done, run(manual = true))
     }
 
+    /** Only the first failed attempt with no retry_after is tried again at once; the count of five stays. */
+    @Test fun firstFailureIsTriedAgainAtOnce() {
+        val tries = mutableListOf<Boolean>()
+        repeat(5) {
+            steps += { Fetch.Retry(null) }
+            tries += FileWork.tryAgainNow(run(), store.state("k1").attempts.used)
+        }
+        assertEquals(listOf(true, false, false, false, false), tries)
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), run())
+        // a retry_after is waited, never skipped
+        assertFalse(FileWork.tryAgainNow(FileDownload.Run.Retry(30), 1))
+        assertFalse(FileWork.tryAgainNow(FileDownload.Run.Stopped, 1))
+        assertEquals(androidx.work.WorkRequest.MIN_BACKOFF_MILLIS, FileWork.RETRY_START_SEC * 1000)
+    }
+
     /** A system stop that gained bytes is not an attempt; resumed by Range on the next run. */
     @Test fun systemStopsWithBytesDoNotCount() {
         for (i in 0 until 10) steps += { p -> append(p, i * 100, i * 100 + 100); Fetch.Stopped }

@@ -407,12 +407,12 @@ class PairingEngine(
                 is ApiResult.Ok -> {
                     val sent = cur.pendingMessage == msg
                     val replyNotSent = kind == PairKind.REPLY && r.value != "sent" && sent && cur.role == PairRole.X && cur.authorized
-                    if (replyNotSent) { // kept and sent again by itself: 15 s, then twice the last wait, up to 300 s
+                    if (replyNotSent) { // kept and sent again by itself: at once, then 5 s, then twice the last wait, up to 1 hour
                         val again = cur.lastResult != null && cur.lastResult != "sent" && cur.lastSendAt > 0 && cur.lastSendAt >= (cur.waitFrom ?: 0)
                         val start = if (since > 0) since else if (again) (cur.waitFrom ?: cur.startedAt) else now
                         store.putPairing(cur.copy(lastSendAt = now, lastResult = r.value))
                         if (now - start >= REPLY_RETRY_FOR_MS) return@tx SendStep.DONE // kept: app open or a tap sends it again
-                        resendDelayMs = ((if (again) now - cur.lastSendAt else 0) * 2).coerceIn(15_000, 300_000)
+                        resendDelayMs = if (again) ((now - cur.lastSendAt) * 2).coerceIn(5_000, 3_600_000) else 0
                         resendSince = start
                         return@tx SendStep.RESEND
                     }

@@ -165,12 +165,21 @@ class EngineTest {
         assertEquals(PairState.PROMPTED, kept.state)
         assertTrue(kept.pendingMessage != null)
         assertEquals("failed", kept.lastResult)
-        assertEquals(15_000L, x.pairing.resendDelayMs)
+        assertEquals(0L, x.pairing.resendDelayMs) // the first resend runs at once
         assertEquals(0L, kept.notBefore) // not a server wait: a [Reply] tap sends at once
         x.pairResultNext = "failed"
-        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 15_000))
-        assertEquals(30_000L, x.pairing.resendDelayMs)
-        assertEquals(PairingEngine.SendStep.DONE, x.pairing.sendPending(n.id, t0 + 45_000))
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 200))
+        assertEquals(5_000L, x.pairing.resendDelayMs) // then 5 s, twice the last wait after that
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 5_200))
+        assertEquals(10_000L, x.pairing.resendDelayMs)
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 15_200))
+        assertEquals(20_000L, x.pairing.resendDelayMs)
+        x.pairResultNext = "failed"
+        assertEquals(PairingEngine.SendStep.RESEND, x.pairing.sendPending(n.id, t0 + 2_015_200))
+        assertEquals(3_600_000L, x.pairing.resendDelayMs) // capped at an hour
+        assertEquals(PairingEngine.SendStep.DONE, x.pairing.sendPending(n.id, t0 + 2_035_200))
         val done = x.store.pairing(n.id)!!
         assertEquals(PairState.REPLIED, done.state)
         assertEquals(null, done.pendingMessage)

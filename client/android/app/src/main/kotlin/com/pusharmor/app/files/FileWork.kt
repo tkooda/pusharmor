@@ -25,6 +25,12 @@ object FileWork {
     /** Tag of every file download job; each also has "file:<key>". */
     const val TAG = "file"
 
+    /** First wait of the job's backoff (the WorkManager minimum), doubling on each retry. */
+    const val RETRY_START_SEC = 10L
+
+    /** The first failed attempt of the count (no retry_after) is tried again at once, once; later ones wait the backoff. */
+    fun tryAgainNow(r: FileDownload.Run, used: Int): Boolean = r is FileDownload.Run.Retry && (r.wait ?: 0) <= 0 && used == 1
+
     /**
      * [unmeteredOnly]: the picker allows the file on Wi-Fi only. [manual]: a tap on Download, recorded in the
      * file's folder first and run at once (a queued job is replaced; a run in progress is stopped, and the new
@@ -35,7 +41,7 @@ object FileWork {
         val net = Constraints.Builder().setRequiredNetworkType(if (unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED).build()
         val b = OneTimeWorkRequestBuilder<FileDownloadWorker>().setConstraints(net)
             .setInputData(workDataOf("key" to key, "file" to f.toJson(), "name" to name, "unmetered" to unmeteredOnly))
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_START_SEC, TimeUnit.SECONDS)
             .addTag(TAG).addTag(TAG + ":" + key)
         if (delaySec > 0) b.setInitialDelay(delaySec, TimeUnit.SECONDS)
         WorkManager.getInstance(context).enqueueUniqueWork("file-$key", if (manual || delaySec > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, b.build())
@@ -57,12 +63,15 @@ class FileDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
         val f = inputData.getString("file")?.let { InnerMessage.fileValueOf(StrictJson.parseOrNull(it)) } ?: return Result.success()
         val name = inputData.getString("name") ?: return Result.success()
         // manual or automatic is read from the file's folder, never from this job's run count
-        val r = withContext(Dispatchers.IO) { g.fileDownload.run(key, f, name) { isStopped } }
+        val r = withContext(Dispatchers.IO) {
+            val first = g.fileDownload.run(key, f, name) { isStopped }
+            if (!isStopped && FileWork.tryAgainNow(first, g.fileStore.state(key).attempts.used)) g.fileDownload.run(key, f, name) { isStopped } else first
+        }
         return when (r) {
             is FileDownload.Run.Retry -> {
                 // a retry_after longer than the backoff is waited in full
                 val wait = r.wait
-                if (wait != null && wait > 30) {
+                if (wait != null && wait > FileWork.RETRY_START_SEC) {
                     FileWork.download(applicationContext, g.fileStore, key, f, name, inputData.getBoolean("unmetered", false), manual = false, delaySec = wait)
                     Result.success()
                 } else Result.retry()

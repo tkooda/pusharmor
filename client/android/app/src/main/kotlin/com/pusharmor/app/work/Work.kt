@@ -29,8 +29,10 @@ import java.util.concurrent.TimeUnit
 /** WorkManager only (section 10): pair sends, coalesced GET /peers, reconcile, token PATCH, daily local purge. */
 object Work {
     const val FETCH_WINDOW_MS = 60_000L
-    /** A background retry waits 30 s, doubling each time up to 1 hour; a stored Retry-After replaces that wait. */
-    const val RETRY_START_MS = 30_000L
+    /** A background retry runs once at once, then waits 5 s, doubling each time up to 1 hour; a stored Retry-After replaces that wait. */
+    const val RETRY_START_MS = 5_000L
+    /** First wait of a WorkManager backoff (its minimum), doubling on each Result.retry(). */
+    const val BACKOFF_START_MS = 10_000L
     const val RETRY_MAX_MS = 3_600_000L
     /** Time from the first failure after which a background retry stops (the next app open, user action, or push starts it again). */
     const val GIVE_UP_MS = 3_600_000L
@@ -38,7 +40,7 @@ object Work {
     const val LOGOUT_GIVE_UP_MS = 7 * 24 * 3_600_000L
     private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    fun backoffMs(n: Int): Long = minOf(RETRY_START_MS shl minOf(n, 7), RETRY_MAX_MS)
+    fun backoffMs(n: Int): Long = if (n == 0) 0 else minOf(RETRY_START_MS shl minOf(n - 1, 10), RETRY_MAX_MS)
 
     /** The next run of a failed job: [first] is its first failure (0 = this one), [n] the runs so far. null = stop. */
     class Next(val first: Long, val n: Int, val delayMs: Long)
@@ -68,7 +70,7 @@ object Work {
     fun pairSend(context: Context, peerId: String, replace: Boolean, delayMs: Long = 0, since: Long = 0) {
         val b = OneTimeWorkRequestBuilder<PairSendWorker>().setConstraints(net)
             .setInputData(if (since > 0) workDataOf("peer" to peerId, "since" to since) else workDataOf("peer" to peerId))
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_START_MS, TimeUnit.MILLISECONDS)
         if (delayMs > 0) b.setInitialDelay(delayMs, TimeUnit.MILLISECONDS) else b.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         WorkManager.getInstance(context).enqueueUniqueWork("pair-send-$peerId", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, b.build())
     }
@@ -128,8 +130,11 @@ object Work {
 
 class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     companion object {
-        /** Server or network errors give up on this run: the 30 s doubling backoff before it sums to about 63 min (an hour cap). */
-        const val RETRY_TRIES = 7
+        /**
+         * Server or network errors give up on this run: the first run that starts an hour or more after the first
+         * failure (the 10 s doubling backoff before it sums to about 85 min), as [Work.next] does.
+         */
+        const val RETRY_TRIES = 9
 
         /** RETRY: give up (row gone, pairing timed out, or [RETRY_TRIES] runs failed) instead of Result.retry(). */
         fun exhausted(row: PairingRow?, now: Long, runAttemptCount: Int): Boolean =
@@ -141,8 +146,14 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         val peer = inputData.getString("peer") ?: return Result.success()
         if (g.identity() == null) return Result.success()
         val engine = g.pairing()
-        val now = System.currentTimeMillis()
-        return when (engine.sendPending(peer, now, inputData.getLong("since", 0))) {
+        var now = System.currentTimeMillis()
+        var step = engine.sendPending(peer, now, inputData.getLong("since", 0))
+        // the first failure is tried again at once; later ones wait the backoff
+        if (step == PairingEngine.SendStep.RETRY && runAttemptCount == 0) {
+            now = System.currentTimeMillis()
+            step = engine.sendPending(peer, now, inputData.getLong("since", 0))
+        }
+        return when (step) {
             PairingEngine.SendStep.DONE -> Result.success()
             PairingEngine.SendStep.RETRY -> {
                 val row = g.store.pairing(peer)

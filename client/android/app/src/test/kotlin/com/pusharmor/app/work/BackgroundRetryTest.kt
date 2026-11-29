@@ -1,24 +1,33 @@
 package com.pusharmor.app.work
 
+import androidx.work.WorkRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** A background retry doubles from 30 s up to 1 hour, waits exactly a stored wait in its place, and stops a set time after the first failure. */
+/** A background retry runs once at once, then doubles from 5 s up to 1 hour, waits exactly a stored wait in its place, and stops a set time after the first failure. */
 class BackgroundRetryTest {
     private val now = 1_761_300_000_000L
 
     @Test fun waitDoublesUpToAnHour() {
-        assertEquals(listOf(30L, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600), (0..9).map { Work.backoffMs(it) / 1000 })
+        assertEquals(listOf(0L, 5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600), (0..12).map { Work.backoffMs(it) / 1000 })
         assertEquals(3_600_000L, Work.backoffMs(500))
     }
 
     @Test fun storedWaitReplacesTheBackoff() {
         assertEquals(600_000L, Work.next(0, 0, now, now + 600_000, Work.GIVE_UP_MS)!!.delayMs)
-        // a stored wait shorter than the 60 s step is still the wait
-        assertEquals(5_000L, Work.next(now - 30_000, 1, now, now + 5_000, Work.GIVE_UP_MS)!!.delayMs)
-        assertEquals(30_000L, Work.next(0, 0, now, now - 5_000, Work.GIVE_UP_MS)!!.delayMs)
+        // a stored wait shorter than the 10 s step is still the wait
+        assertEquals(2_000L, Work.next(now - 5_000, 2, now, now + 2_000, Work.GIVE_UP_MS)!!.delayMs)
+        // a stored wait that is over: the first retry runs at once, the next one 5 s later
+        assertEquals(0L, Work.next(0, 0, now, now - 5_000, Work.GIVE_UP_MS)!!.delayMs)
+        assertEquals(5_000L, Work.next(now, 1, now, now - 5_000, Work.GIVE_UP_MS)!!.delayMs)
+    }
+
+    /** A queued delay has no floor (5 s); a Result.retry() backoff starts at the WorkManager minimum. */
+    @Test fun backoffStartsAtTheWorkManagerMinimum() {
+        assertEquals(5_000L, Work.backoffMs(1))
+        assertEquals(WorkRequest.MIN_BACKOFF_MILLIS, Work.BACKOFF_START_MS)
     }
 
     @Test fun firstFailureTimeIsKeptAndRunsCount() {
