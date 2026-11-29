@@ -201,8 +201,11 @@ export class Api {
     let ra: number | null = null;
     const h = res.headers.get("Retry-After");
     if (h && /^[0-9]+$/.test(h)) {
-      ra = clampRetry(Number(h));
-      await this.storeHint(path, ra);
+      const n = clampRetry(Number(h));
+      if (n > 0) {
+        ra = n; // 0 is no hint: the local retry delay applies
+        await this.storeHint(path, ra);
+      }
     }
     if (res.status >= 200 && res.status < 300) return { status: res.status, json };
     const err = typeof json.error === "string" ? json.error : "";

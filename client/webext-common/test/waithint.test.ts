@@ -1,5 +1,7 @@
-// The relay server's wait hint: the larger of the Retry-After header and the JSON retry_after,
-// on any status, kept across restarts; no call to the same path before it has passed.
+// The relay server's wait hint is the Retry-After header only (a JSON retry_after alone is ignored), on any
+// status. A positive wait replaces the local retry delay, shorter or longer, and is kept across restarts;
+// no call to the same path before it has passed. A zero, negative, or unparsable value is no hint, so the
+// local retry delay applies.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Api, ApiError } from "../src/api/client.ts";
@@ -45,6 +47,18 @@ test("a Retry-After shorter than the local retry delay is the wait, on 429 and o
   const down = mk([{ status: 503, headers: { "Retry-After": "1" } }, { status: 503, headers: { "Retry-After": "1" } }, { status: 200 }]);
   await down.mkApi().call("GET", "/peers", {});
   assert.deepEqual(down.sleeps, [1000, 1000]); // not the local 3000 on the second try
+});
+
+test("a Retry-After of 0, negative, or garbage is no hint: the local retry delay is used", async () => {
+  for (const v of ["0", "00", "-5", "abc", "1.5", ""]) {
+    const m = mk([{ status: 429, headers: { "Retry-After": v } }, { status: 200 }]);
+    await m.mkApi().call("GET", "/peers", {});
+    assert.deepEqual(m.sleeps, [500], v);
+    assert.deepEqual(m.hints, {}, v);
+  }
+  const m = mk([{ status: 503, headers: { "Retry-After": "0" } }, { status: 200 }]);
+  await m.mkApi().call("GET", "/peers", {});
+  assert.deepEqual(m.sleeps, [1000]);
 });
 
 test("a wait hint on any status keeps the path unused until it passes, also in a new Api (restart)", async () => {
