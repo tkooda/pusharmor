@@ -1849,12 +1849,13 @@ def wait_fail(who, until, status):
     return e
 
 
-def hold_text(who, until):
-    """The wait a server asked for: up to 1 hour as minutes or seconds, longer as a local time ("Mon, Nov 30th @ 10:00 am")."""
+def hold_text(who, until, verb="Try again"):
+    """The wait a server asked for: up to 1 hour as minutes or seconds, longer as a local time ("Mon, Nov 30th @ 10:00 am").
+    verb: "Trying again" where the command waits and tries again by itself."""
     s = max(1, int(round(until - time.time())))
     if s <= 3600:
-        return "Too many tries. Try again in %s." % wait_text(s)
-    return "The %s asked to wait. Try again after %s." % (who, wait_end_text(time.localtime(until)))
+        return "Too many tries. %s in %s." % (verb, wait_text(s))
+    return "The %s asked to wait. %s after %s." % (who, verb, wait_end_text(time.localtime(until)))
 
 
 def wait_end_text(t):
@@ -2017,7 +2018,12 @@ class Stream:
         q = {"poll": "1"} if self.poll else {}
         if self.since:
             q["since"] = self.since
-        self.resp = ntfy_open(self.url + ("?" + urllib.parse.urlencode(q) if q else ""), self.timeout)
+        try:
+            self.resp = ntfy_open(self.url + ("?" + urllib.parse.urlencode(q) if q else ""), self.timeout)
+        except urllib.error.HTTPError as e:
+            with contextlib.suppress(Exception):
+                e.close()  # an error reply holds its connection open until closed
+            raise
 
     def close(self, delay):
         if self.resp is not None:
@@ -2857,8 +2863,10 @@ def open_stream(cx, since, timeout):
         s = Stream(d["ntfy"], d["topic"], cx.keys, since, timeout)
     try:
         s.connect()
-    except OSError:
-        raise TempFail(PUSH_DOWN % urllib.parse.urlsplit(s.url).hostname, 0)
+    except OSError as e:
+        f = TempFail(PUSH_DOWN % urllib.parse.urlsplit(s.url).hostname, 0)
+        f.hint = retry_hint(getattr(e, "headers", None) or {}, {})  # Retry-After of an error reply
+        raise f
     return s
 
 
@@ -3859,18 +3867,34 @@ def cmd_listen(cx, args):
 
 def listen_loop(cx):
     with cx.store.state(write=False) as d:
-        since = d.get("since", "")
-    stream, gap = open_stream(cx, since, LISTEN_TIMEOUT_S), FETCH_GAP_S
-    while True:  # a failed registration is tried again, the wait doubling to 1 hour, or longer when the server asks
+        since, host = d.get("since", ""), urllib.parse.urlsplit(d["ntfy"]).hostname
+    gap = FETCH_GAP_S
+    while True:  # an unreachable push service is tried again, the wait doubling to 1 hour, or as long as it asks
+        try:
+            stream = open_stream(cx, since, LISTEN_TIMEOUT_S)
+            break
+        except TempFail as e:
+            hint = getattr(e, "hint", 0)
+            log("warning", hold_text("push service", time.time() + hint, "Trying again") if hint else
+                "The push service at %s could not be reached. Trying again in %s." % (host, wait_text(gap)))
+            time.sleep(hint or gap)
+            gap = min(gap * 2, 3600)
+    gap = FETCH_GAP_S
+    while True:  # a failed registration is tried again, the wait doubling to 1 hour, or as long as the server asks
         try:
             register_receive(cx)
             cx.refresh()
             break
         except TempFail as e:
             hold = max(cx.api.hold_left("/v1/peers/" + cx.me), cx.api.hold_left("/v1/peers"))
-            left = max(gap, hold)
-            log("warning", str(e) if e.wait and left == hold else "%s Trying again in %s." % (e, wait_text(left)))
-            time.sleep(left)
+            if hold:
+                msg = hold_text("relay server", time.time() + hold, "Trying again")
+            else:
+                why = ("The relay server is not working right now." if str(e) == SERVER_DOWN else
+                       "Too many tries." if e.status == 429 else str(e))
+                msg = "%s Trying again in %s." % (why, wait_text(gap))
+            log("warning", msg)
+            time.sleep(hold or gap)
             gap = min(gap * 2, 3600)
     sweep(cx)
     log("info", "Listening. Press Ctrl+C to stop.")

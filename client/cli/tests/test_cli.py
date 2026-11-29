@@ -2527,9 +2527,68 @@ def test_listen_retries_a_failed_first_registration_with_backoff(net, tmp_path, 
     assert run(tmp_path, "listen") == 130
     assert [w for w in waits if w >= 60] == [60, 900]  # 1 minute, then the Retry-After over the doubled 2 minutes
     err = capsys.readouterr().err
-    assert "warning: " + pa.SERVER_DOWN + " Trying again in 60 seconds." in err, err
-    assert "warning: Too many tries. Try again in 15 minutes." in err, err
+    assert "warning: The relay server is not working right now. Trying again in 60 seconds.\n" in err, err
+    assert "warning: Too many tries. Trying again in 15 minutes.\n" in err, err
+    assert "Try again" not in err, err  # one wait per line, never "Try again later" or a second wait
     assert "Listening. Press Ctrl+C to stop." in err, err
+
+
+def test_listen_waits_exactly_a_retry_after_shorter_than_its_own_backoff(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
+    waits, n, real = [], [], pa.time.time
+    monkeypatch.setattr(pa.time, "time", lambda: real() + sum(waits))  # a sleep moves the clock on
+    monkeypatch.setattr(pa.time, "sleep", lambda s: waits.append(s))
+
+    def patch(*x):
+        n.append(1)
+        if len(n) <= 9:
+            return net.reply(503, {})  # 3 starts of 3 tries: waits of 1, 2, and 4 minutes
+        if len(n) == 10:
+            return net.reply(429, {}, {"retry-after": "120"})
+        net.stop.set()
+
+    net.hooks[("PATCH", "peers")] = patch
+    capsys.readouterr()
+    assert run(tmp_path, "listen") == 130
+    assert [w for w in waits if w >= 60] == [60, 120, 240, 120]  # the 2 minutes asked for, not the doubled 8
+    err = capsys.readouterr().err
+    assert "warning: Too many tries. Trying again in 2 minutes.\n" in err, err
+    assert "8 minutes" not in err and "Try again" not in err, err
+
+
+def test_listen_retries_an_unreachable_push_service_with_backoff(net, tmp_path, monkeypatch, capsys):
+    import http.client
+    import urllib.error
+    login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
+    waits, real_time, real_open, fails, bodies = [], pa.time.time, pa.ntfy_open, [], []
+    monkeypatch.setattr(pa.time, "time", lambda: real_time() + sum(waits))
+    monkeypatch.setattr(pa.time, "sleep", lambda s: waits.append(s))
+
+    def ntfy_open(url, timeout):
+        fails.append(1)
+        if len(fails) <= 2:
+            raise urllib.error.URLError("down")
+        if len(fails) == 3:
+            bodies.append(io.BytesIO(b"{}"))
+            hdrs = http.client.HTTPMessage()
+            hdrs["Retry-After"] = "30"
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", hdrs, bodies[-1])
+        net.stop.set()  # connected: stop listening at the first read
+        return real_open(url, timeout)
+
+    monkeypatch.setattr(pa, "ntfy_open", ntfy_open)
+    capsys.readouterr()
+    assert run(tmp_path, "listen") == 130
+    assert [w for w in waits if w >= 30] == [60, 120, 30]  # doubling, then exactly the Retry-After
+    assert bodies[0].closed  # the error reply's connection is closed before the next try
+    err = capsys.readouterr().err
+    assert err.startswith(
+        "warning: The push service at ntfy.sh could not be reached. Trying again in 60 seconds.\n"
+        "warning: The push service at ntfy.sh could not be reached. Trying again in 2 minutes.\n"
+        "warning: Too many tries. Trying again in 30 seconds.\n"), err
+    assert "error:" not in err, err
 
 
 def test_listen_ignores_a_check_push_silently(net, tmp_path, monkeypatch, capsys):
@@ -2668,8 +2727,10 @@ def test_command_texts_are_the_approved_sentences(net, tmp_path, monkeypatch, ca
     assert err_of(1, "pair", pa.device_id(me)) == (
         'error: Unable to pair with "%s". This is the device you are using. Choose another device.\n' % pa.device_id(me))
     monkeypatch.setattr(pa, "ntfy_open", lambda url, timeout: (_ for _ in ()).throw(OSError("down")))
-    assert err_of(pa.EXIT_TEMP, "listen") == (
-        "error: Unable to turn on notifications. The push service at ntfy.sh could not be reached. Check your internet connection and try again.\n")
+    monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
+    monkeypatch.setattr(pa.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert err_of(130, "listen") == (
+        "warning: The push service at ntfy.sh could not be reached. Trying again in 60 seconds.\ninfo: Stopped.\n")
     with pytest.raises(SystemExit):
         run(tmp_path, "listen", "--json", "--tsv")
     assert "error: Use only one of --json, --tsv, --exec, and --quiet.\n" in capsys.readouterr().err
