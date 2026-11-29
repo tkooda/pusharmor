@@ -163,7 +163,7 @@ public enum S {
         if s > 60 { let m = (s + 59) / 60; return m == 1 ? "1 minute" : "\(m) minutes" }
         return s == 1 ? "1 second" : "\(s) seconds"
     }
-    /// From this wait on, an error names the local time the wait ends instead of the length.
+    /// Over this wait, an error names the local time the wait ends instead of the length.
     public static let longWaitMs = 3_600_000
     /// The local time `ms` from `now`: the time of day, with the date when it is not today.
     public static func localTime(afterMs ms: Int, now: Date = Date(), calendar: Calendar = .current,

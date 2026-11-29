@@ -107,7 +107,7 @@ public enum ErrorCopy {
             case .serverDown: return "The relay server is not working right now. Try again later."
             case .rateLimited(let ms):
                 // a long wait names the time it ends, in local time
-                if ms >= S.longWaitMs { return "The relay server asked to wait until \(S.localTime(afterMs: ms)). Try again after that." }
+                if ms > S.longWaitMs { return "The relay server asked to wait. Try again after \(S.localTime(afterMs: ms))." }
                 return "Too many tries. Try again in \(S.wait(ms: ms))."
             case .tooOld: return "This version of PushArmor is too old. Update PushArmor to continue."
             case .removed: return "This device was removed from the account. Log in again."

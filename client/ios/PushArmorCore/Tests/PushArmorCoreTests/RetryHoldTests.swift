@@ -88,8 +88,9 @@ final class RetryHoldTests: XCTestCase {
         let utc = TimeZone(identifier: "UTC")!
         let t = S.localTime(afterMs: 7_200_000, now: now, locale: Locale(identifier: "en_US"), timeZone: utc)
         XCTAssertFalse(t.isEmpty)
-        XCTAssertTrue(ErrorCopy.Reason.rateLimited(waitMs: 7_200_000).line.hasPrefix("The relay server asked to wait until "))
-        XCTAssertTrue(ErrorCopy.Reason.rateLimited(waitMs: 7_200_000).line.hasSuffix(" Try again after that."))
+        XCTAssertTrue(ErrorCopy.Reason.rateLimited(waitMs: 7_200_000).line.hasPrefix("The relay server asked to wait. Try again after "))
+        XCTAssertTrue(ErrorCopy.Reason.rateLimited(waitMs: 3_600_001).line.hasPrefix("The relay server asked to wait. Try again after "))
+        XCTAssertEqual(ErrorCopy.Reason.rateLimited(waitMs: 3_600_000).line, "Too many tries. Try again in 60 minutes.")
         XCTAssertEqual(ErrorCopy.Reason.rateLimited(waitMs: 42_000).line, "Too many tries. Try again in 42 seconds.")
     }
 
