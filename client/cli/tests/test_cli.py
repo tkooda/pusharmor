@@ -3361,7 +3361,7 @@ def test_stream_reconnects_on_the_listen_schedule(monkeypatch, capsys):
     monkeypatch.setattr(pa, "webpush_decrypt", lambda body, *k: body)
     assert st.next() == "x"
     assert waits == [10, 30, 40]  # at once (no wait), 10 seconds, exactly the Retry-After, then the scheduled 40
-    assert st.fails == 0  # reset by the connect that worked
+    assert st.fails == 4  # a connect alone does not reset the schedule; a connection that lasts 10 seconds does
     err = capsys.readouterr().err.splitlines()
     assert err[0] == "warning: The push service at n.example could not be reached. Trying again in 10 seconds."
     assert err[1].startswith("warning: The push service asked to wait. Trying again after ")
@@ -3414,13 +3414,47 @@ def test_stream_drop_reconnects_at_once_then_waits_10_seconds(monkeypatch, capsy
     monkeypatch.setattr(pa, "webpush_decrypt", lambda body, *k: body)
     assert st.next() == "x"
     assert waits == [] and capsys.readouterr().err == ""
-    st.close(True)  # dropped seconds after connecting: reconnect at once
+    st.up_at -= 10  # dropped 10 seconds after connecting: reconnect at once
+    st.close(True)
     assert st.wait_until <= pa.time.time() and st.fails == 1
     lines.append(b'{"event":"message","message":"x"}\n')
     steps = iter(["down", "up"])  # the reconnect fails: 10 seconds, then it works
     assert st.next() == "x"
     assert waits == [10]
     assert capsys.readouterr().err == "warning: The push service at n.example could not be reached. Trying again in 10 seconds.\n"
+
+
+def test_stream_quick_drops_wait_on_the_listen_schedule(monkeypatch, capsys):
+    waits = _clocked(monkeypatch)
+    st = pa.Stream("https://n.example", "t", {"push": b"", "auth": b""}, None, 5, listen=True)
+    lines, opens = [], []
+
+    class R:
+        def readline(self, n):
+            return lines.pop(0) if lines else b""
+
+        def close(self):
+            pass
+
+    def ntfy_open(url, timeout):
+        opens.append(1)
+        if len(opens) == 4:
+            lines.append(b'{"event":"message","message":"x"}\n')
+        return R()
+
+    monkeypatch.setattr(pa, "ntfy_open", ntfy_open)
+    monkeypatch.setattr(pa, "webpush_decrypt", lambda body, *k: body)
+    assert st.next() == "x"  # each connection drops at once: 10, 20, 40 seconds, never at once
+    assert waits == [10, 20, 40] and len(opens) == 4
+    err = capsys.readouterr().err.splitlines()
+    assert err == ["warning: The push service at n.example could not be reached. Trying again in %d seconds." % w
+                   for w in (10, 20, 40)]
+    waits.append(10)  # this connection lasts 10 seconds, then drops: reconnect at once, the schedule starts over
+    st.close(True)
+    assert st.fails == 1 and st.wait_until <= pa.time.time() and capsys.readouterr().err == ""
+    st.up_at = pa.time.time()  # the next connection drops at once: 10 seconds
+    st.close(True)
+    assert st.fails == 2 and st.wait_until == pa.time.time() + 10
 
 
 def test_stream_warns_once_per_outage(monkeypatch, capsys):
@@ -4263,6 +4297,25 @@ def test_refresh_soon_in_listen_retries_at_once_then_after_10_seconds(net, tmp_p
     cx.last_fetch -= 10
     cx.refresh_soon()
     assert len(n) > k and cx.fetch_gap == 20
+
+
+def test_refresh_soon_in_listen_says_nothing_on_the_first_retry(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    net.hooks[("GET", "peers")] = lambda *x: net.reply(503, {})
+    monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    cx = pa.Ctx(str(tmp_path))
+    cx.setup()
+    cx.mode = "listen"
+    capsys.readouterr()
+    cx.refresh_soon()
+    assert "device list" not in capsys.readouterr().err  # the first retry is at once and silent
+    cx.refresh_soon()
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "warning: Could not refresh the device list. Check your internet connection. Trying again in 10 seconds.")
+    cx.last_fetch -= 10
+    cx.refresh_soon()
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "warning: Could not refresh the device list. Check your internet connection. Trying again in 20 seconds.")
 
 
 def test_listen_registration_says_unreachable_in_one_sentence(net, tmp_path, monkeypatch, capsys):

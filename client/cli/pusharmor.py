@@ -1164,6 +1164,7 @@ WAIT_TIMEOUT_S = 60  # login and pair: above the 45 s keepalive, so an idle read
 LISTEN_REPORT_S = 86400
 FETCH_GAP_S = 60
 LISTEN_RETRY_S = 10
+LISTEN_UP_S = 10  # listen: a push-service connection that lasted this long counts as a success
 PLATFORMS = {"android": "Android", "ios": "iOS", "chrome": "Chrome", "firefox": "Firefox", "cli": "CLI"}
 REC_KEYS = ("from", "name", "platform", "type", "body", "date", "file")
 NOT_LOGGED_IN = "This device is not logged in. Run: pusharmor login"
@@ -2009,12 +2010,12 @@ def read_line(resp, cap):
 
 class Stream:
     def __init__(self, ntfy, topic, keys, since, timeout, poll=False, listen=False):
-        """listen: a drop reconnects at once, then listen_wait; else backoff 1..60 s, one warning per outage."""
+        """listen: a drop after LISTEN_UP_S reconnects at once, else listen_wait; else backoff 1..60 s, one warning per outage."""
         self.url = ntfy.rstrip("/") + "/" + topic + "/json"
         self.keys, self.since, self.timeout, self.poll, self.listen = keys, since, timeout, poll, listen
         self.resp, self.backoff, self.delay, self.in_long_line = None, 1, False, False
         self.warned = False
-        self.fails, self.wait_until = 0, 0
+        self.fails, self.wait_until, self.up_at = 0, 0, 0
 
     def connect(self):
         self.in_long_line = False
@@ -2027,23 +2028,29 @@ class Stream:
             with contextlib.suppress(Exception):
                 e.close()  # an error reply holds its connection open until closed
             raise
-        self.fails = 0
+        self.up_at = time.time()
 
     def close(self, delay):
-        """delay: a dropped stream. listen: it reconnects at once; the drop counts as the first failure."""
+        """delay: a dropped stream. listen: a connection that lasted LISTEN_UP_S resets the schedule and a drop
+        then reconnects at once as the first failure; a shorter one that drops is the next failure (listen_wait)."""
         if self.resp is not None:
             with contextlib.suppress(Exception):
                 self.resp.close()
         self.resp, self.delay = None, delay
         if not self.listen:
             return
+        lasted = time.time() - self.up_at >= LISTEN_UP_S
+        if lasted:
+            self.fails = 0
         if delay:
-            self.fails, self.wait_until = 1, 0
+            self.fails = 1 if lasted else max(self.fails, 1) + 1
+            self.wait_until = time.time() + push_wait(urllib.parse.urlsplit(self.url).hostname, 0,
+                                                      listen_wait(self.fails))
 
     def next(self, deadline=None):
         """Next push plaintext, or None at the deadline (poll: at the end of the cache).
-        Reconnects from the last message id. listen: a drop or failed connect retries at once; each further failure
-        in a row waits listen_wait (10 s, doubling to 1 hour); the Retry-After of an error reply replaces that wait
+        Reconnects from the last message id. listen: a drop after LISTEN_UP_S or a failed connect retries at once;
+        each further failure in a row (a drop sooner than LISTEN_UP_S is one) waits listen_wait (10 s, doubling to 1 hour); the Retry-After of an error reply replaces that wait
         (push_wait). Else: a dropped stream or failed connect waits backoff 1, 2, 4 ... 60 s, reset by a push;
         a read timeout reconnects at once."""
         while deadline is None or time.time() < deadline:
@@ -2278,7 +2285,11 @@ class Ctx:
                 else:
                     self.fetch_gap = min(self.fetch_gap * 2, 3600) if self.fetch_failing else FETCH_GAP_S
                 self.fetch_failing = True
-                log("warning", "Could not refresh the device list: %s" % _why(e))
+                if self.mode != "listen":
+                    log("warning", "Could not refresh the device list: %s" % _why(e))
+                elif self.fetch_gap:  # the immediate first retry is not announced
+                    log("warning", "Could not refresh the device list. Check your internet connection. "
+                        "Trying again in %s." % wait_text(self.fetch_gap))
 
 
 def _ids(xs):
