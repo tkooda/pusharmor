@@ -2533,6 +2533,28 @@ def test_listen_retries_a_failed_first_registration_with_backoff(net, tmp_path, 
     assert "Listening. Press Ctrl+C to stop." in err, err
 
 
+def test_listen_says_not_working_for_a_429_without_retry_after(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
+    waits, n, real = [], [], pa.time.time
+    monkeypatch.setattr(pa.time, "time", lambda: real() + sum(waits))
+    monkeypatch.setattr(pa.time, "sleep", lambda s: waits.append(s))
+
+    def patch(*x):
+        n.append(1)
+        if len(n) <= 3:
+            return net.reply(429, {}, {"retry-after": "0"})  # 0 is no hint: the 3 tries of the first start
+        net.stop.set()
+
+    net.hooks[("PATCH", "peers")] = patch
+    capsys.readouterr()
+    assert run(tmp_path, "listen") == 130
+    assert [w for w in waits if w >= 60] == [60]
+    err = capsys.readouterr().err
+    assert "warning: The relay server is not working right now. Trying again in 60 seconds.\n" in err, err
+    assert "Too many tries" not in err, err
+
+
 def test_listen_waits_exactly_a_retry_after_shorter_than_its_own_backoff(net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
     monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
@@ -2587,7 +2609,8 @@ def test_listen_retries_an_unreachable_push_service_with_backoff(net, tmp_path, 
     assert err.startswith(
         "warning: The push service at ntfy.sh could not be reached. Trying again in 60 seconds.\n"
         "warning: The push service at ntfy.sh could not be reached. Trying again in 2 minutes.\n"
-        "warning: Too many tries. Trying again in 30 seconds.\n"), err
+        "warning: The push service asked to wait. Trying again after "), err
+    assert "Too many tries" not in err, err
     assert "error:" not in err, err
 
 
@@ -3304,6 +3327,89 @@ def _stream_with(monkeypatch, lines):
     return st
 
 
+def _clocked(monkeypatch):
+    """A still clock that only a sleep moves on; returns the list of sleeps."""
+    waits, start = [], int(pa.time.time())
+    monkeypatch.setattr(pa.time, "time", lambda: start + sum(waits))
+    monkeypatch.setattr(pa.time, "sleep", lambda s: waits.append(s))
+    return waits
+
+
+def test_stream_reconnects_on_the_listen_start_schedule(monkeypatch, capsys):
+    import http.client
+    import urllib.error
+    waits = _clocked(monkeypatch)
+    st = pa.Stream("https://n.example", "t", {"push": b"", "auth": b""}, None, 5, listen=True)
+    lines = [b'{"event":"keepalive"}\n']
+
+    class R:
+        def readline(self, n):
+            return lines.pop(0) if lines else b""
+
+        def close(self):
+            pass
+
+    steps = iter(["down", "down", "hint", "down", "ok"])
+
+    def ntfy_open(url, timeout):
+        step = next(steps, "ok")
+        if step == "down":
+            raise urllib.error.URLError("down")
+        if step == "hint":
+            hdrs = http.client.HTTPMessage()
+            hdrs["Retry-After"] = "30"
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", hdrs, io.BytesIO(b"{}"))
+        lines.append(b'{"event":"message","message":"x"}\n')
+        return R()
+
+    monkeypatch.setattr(pa, "ntfy_open", ntfy_open)
+    monkeypatch.setattr(pa, "webpush_decrypt", lambda body, *k: body)
+    assert st.next() == "x"
+    assert waits == [60, 120, 30, 480]  # doubling, exactly the Retry-After, and on doubling past it
+    assert st.gap == 60  # reset by the push that came through
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == "warning: The push service at n.example could not be reached. Trying again in 60 seconds."
+    assert err[1] == "warning: The push service at n.example could not be reached. Trying again in 2 minutes."
+    assert err[2].startswith("warning: The push service asked to wait. Trying again after ")
+    assert err[3] == "warning: The push service at n.example could not be reached. Trying again in 8 minutes."
+    assert len(err) == 4 and not any("Too many tries" in x or "Check your internet" in x for x in err), err
+
+
+def test_stream_wait_caps_at_one_hour_and_holds_past_a_deadline(monkeypatch, capsys):
+    import urllib.error
+    waits = _clocked(monkeypatch)
+    st = pa.Stream("https://n.example", "t", {}, None, 5, listen=True)
+    st.gap = 2400
+
+    def down(url, timeout):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(pa, "ntfy_open", down)
+    assert st.next(pa.time.time() + 1000) is None  # a report deadline cuts the wait short
+    assert waits == [1000] and st.gap == 3600
+    assert st.next(pa.time.time() + 100000) is None  # the rest of the 40 minutes, then the capped hour
+    assert waits[:3] == [1000, 1400, 3600] and st.gap == 3600
+    assert "Trying again in 40 minutes." in capsys.readouterr().err
+
+
+def test_stream_short_drop_waits_and_long_drop_reconnects_at_once(monkeypatch, capsys):
+    waits = _clocked(monkeypatch)
+    st = pa.Stream("https://n.example", "t", {}, None, 5, listen=True)
+    st.up_at = pa.time.time()
+    st.close(True)  # dropped at once: waits the gap, which doubles
+    assert st.wait_until - pa.time.time() == 60 and st.gap == 120
+    st.up_at = pa.time.time()
+    st.close(True)
+    assert st.wait_until - pa.time.time() == 120 and st.gap == 240
+    assert capsys.readouterr().err == (
+        "warning: The push service at n.example could not be reached. Trying again in 60 seconds.\n"
+        "warning: The push service at n.example could not be reached. Trying again in 2 minutes.\n")
+    st.wait_until, st.up_at = 0, pa.time.time() - 60
+    st.close(True)  # dropped after a minute: the wait resets, no sleep before the reconnect
+    assert st.wait_until == 0 and st.gap == 60 and waits == []
+    assert capsys.readouterr().err == ""
+
+
 def test_stream_warns_once_per_outage(monkeypatch, capsys):
     st = _stream_with(monkeypatch, [])
     st.resp = None
@@ -3342,6 +3448,39 @@ def test_stream_backoff_resets_only_on_message(monkeypatch):
     st.poll = True
     st.next()
     assert st.backoff == 1
+
+
+def test_stream_outside_listen_reconnects_after_1_second(monkeypatch, capsys):
+    import urllib.error
+    waits = _clocked(monkeypatch)
+    st = pa.Stream("https://n.example", "t", {}, None, 5)  # register and pair: not listen
+    steps = iter(["drop", "down", "down", "down"])
+
+    class R:
+        def readline(self, n):
+            return b""
+
+        def close(self):
+            pass
+
+    def ntfy_open(url, timeout):
+        if next(steps) == "drop":
+            return R()
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(pa, "ntfy_open", ntfy_open)
+    with pytest.raises(StopIteration):
+        st.next()
+    assert waits == [1, 2, 4, 8]  # the old backoff, not the 60 s of listen
+    err = capsys.readouterr().err
+    assert err.count(pa.PUSH_DOWN % "n.example") == 1 and "Trying again" not in err, err
+
+
+def test_retry_hint_of_zero_negative_or_unparsable_is_no_hint():
+    for v in ("0", "00", "-5", "-0", "abc", "1.5", "", " ", "Wed, 21 Oct 2026 07:28:00 GMT", "1e3"):
+        assert pa.retry_hint({"retry-after": v}, {}) == 0, v
+    assert pa.retry_hint({}, {}) == 0
+    assert pa.retry_hint({"retry-after": " 30 "}, {}) == 30
 
 
 def test_reconcile_failure_is_reported(monkeypatch, capsys):

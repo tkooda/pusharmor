@@ -2007,11 +2007,13 @@ def read_line(resp, cap):
 
 
 class Stream:
-    def __init__(self, ntfy, topic, keys, since, timeout, poll=False):
+    def __init__(self, ntfy, topic, keys, since, timeout, poll=False, listen=False):
+        """listen: reconnect on the schedule of the first connect (push_wait); else backoff 1..60 s, one warning per outage."""
         self.url = ntfy.rstrip("/") + "/" + topic + "/json"
-        self.keys, self.since, self.timeout, self.poll = keys, since, timeout, poll
+        self.keys, self.since, self.timeout, self.poll, self.listen = keys, since, timeout, poll, listen
         self.resp, self.backoff, self.delay, self.in_long_line = None, 1, False, False
         self.warned = False
+        self.gap, self.wait_until, self.up_at = FETCH_GAP_S, 0, 0
 
     def connect(self):
         self.in_long_line = False
@@ -2024,27 +2026,47 @@ class Stream:
             with contextlib.suppress(Exception):
                 e.close()  # an error reply holds its connection open until closed
             raise
+        self.up_at = time.time()
 
     def close(self, delay):
+        """delay: a dropped stream. listen: one that lasted FETCH_GAP_S resets the wait and reconnects at once; a shorter
+        one waits the current gap before it reconnects, the gap doubling to 1 hour."""
         if self.resp is not None:
             with contextlib.suppress(Exception):
                 self.resp.close()
         self.resp, self.delay = None, delay
+        if not self.listen:
+            return
+        if delay and time.time() - self.up_at < FETCH_GAP_S:
+            self.wait_until = time.time() + push_wait(urllib.parse.urlsplit(self.url).hostname, 0, self.gap)
+            self.gap = min(self.gap * 2, 3600)
+        elif delay:
+            self.gap = FETCH_GAP_S
 
     def next(self, deadline=None):
         """Next push plaintext, or None at the deadline (poll: at the end of the cache).
-        Reconnects from the last message id with backoff 1..60 s."""
+        Reconnects from the last message id (listen: on the schedule of the first connect; else backoff 1..60 s)."""
         while deadline is None or time.time() < deadline:
             if self.resp is None:
-                if self.delay:
+                if self.listen:
+                    left = self.wait_until - time.time()
+                    if left > 0:
+                        time.sleep(left if deadline is None else min(left, max(0, deadline - time.time())))
+                        continue
+                elif self.delay:
                     left = 60 if deadline is None else max(0, deadline - time.time())
                     time.sleep(min(self.backoff, left))
                     self.backoff = min(self.backoff * 2, 60)
                 try:
                     self.connect()
-                except OSError:
+                except OSError as e:
                     if self.poll:
                         return None
+                    if self.listen:
+                        hint = retry_hint(getattr(e, "headers", None) or {}, {})  # Retry-After of an error reply
+                        self.wait_until = time.time() + push_wait(urllib.parse.urlsplit(self.url).hostname, hint, self.gap)
+                        self.gap = min(self.gap * 2, 3600)
+                        continue
                     if not self.warned:
                         self.warned = True
                         log("warning", PUSH_DOWN % urllib.parse.urlsplit(self.url).hostname)
@@ -2077,7 +2099,7 @@ class Stream:
                 continue
             if not isinstance(ev, dict) or ev.get("event") != "message":
                 continue
-            self.backoff = 1
+            self.backoff, self.gap = 1, FETCH_GAP_S
             if isinstance(ev.get("id"), str):
                 self.since = ev["id"]
             try:
@@ -2858,9 +2880,16 @@ def start_receive(cx, since, timeout):
     return s
 
 
-def open_stream(cx, since, timeout):
+def push_wait(host, hint, gap):
+    """Logs the wait before the push service is tried again and returns it: the Retry-After hint, else gap."""
+    log("warning", "The push service asked to wait. Trying again after %s." % wait_end_text(time.localtime(time.time() + hint))
+        if hint else "The push service at %s could not be reached. Trying again in %s." % (host, wait_text(gap)))
+    return hint or gap
+
+
+def open_stream(cx, since, timeout, listen=False):
     with cx.store.state(write=False) as d:
-        s = Stream(d["ntfy"], d["topic"], cx.keys, since, timeout)
+        s = Stream(d["ntfy"], d["topic"], cx.keys, since, timeout, listen=listen)
     try:
         s.connect()
     except OSError as e:
@@ -3871,13 +3900,10 @@ def listen_loop(cx):
     gap = FETCH_GAP_S
     while True:  # an unreachable push service is tried again, the wait doubling to 1 hour, or as long as it asks
         try:
-            stream = open_stream(cx, since, LISTEN_TIMEOUT_S)
+            stream = open_stream(cx, since, LISTEN_TIMEOUT_S, listen=True)
             break
         except TempFail as e:
-            hint = getattr(e, "hint", 0)
-            log("warning", hold_text("push service", time.time() + hint, "Trying again") if hint else
-                "The push service at %s could not be reached. Trying again in %s." % (host, wait_text(gap)))
-            time.sleep(hint or gap)
+            time.sleep(push_wait(host, getattr(e, "hint", 0), gap))
             gap = min(gap * 2, 3600)
     gap = FETCH_GAP_S
     while True:  # a failed registration is tried again, the wait doubling to 1 hour, or as long as the server asks
@@ -3890,8 +3916,8 @@ def listen_loop(cx):
             if hold:
                 msg = hold_text("relay server", time.time() + hold, "Trying again")
             else:
-                why = ("The relay server is not working right now." if str(e) == SERVER_DOWN else
-                       "Too many tries." if e.status == 429 else str(e))
+                why = ("The relay server is not working right now." if str(e) == SERVER_DOWN or e.status == 429
+                       else str(e))
                 msg = "%s Trying again in %s." % (why, wait_text(gap))
             log("warning", msg)
             time.sleep(hold or gap)
