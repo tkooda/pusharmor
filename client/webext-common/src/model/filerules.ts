@@ -79,10 +79,17 @@ export function fileStatus(op: "upload" | "download", status: number, json: Reco
   return final("failed", "Download failed");
 }
 
-/** The relay server asked to wait: the time it ends, local ("14:05", or "Mon 14:05" on another day). */
+/** The relay server asked to wait: the local time it ends ("Mon, Nov 30th @ 10:00 am"). */
 export function relayWaitText(seconds: number, nowMs: number): string {
-  const end = new Date(nowMs + seconds * 1000);
-  const same = end.toDateString() === new Date(nowMs).toDateString();
-  const time = end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return "The relay server asked to wait. Try again after " + (same ? "" : end.toLocaleDateString([], { weekday: "short" }) + " ") + time + ".";
+  return "The relay server asked to wait. Try again after " + waitEndText(new Date(nowMs + seconds * 1000)) + ".";
+}
+
+/** A local time as "Mon, Nov 30th @ 10:00 am": fixed English, the same on every client. */
+export function waitEndText(t: Date): string {
+  const d = t.getDate();
+  const suf = d % 100 >= 11 && d % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][d % 10] ?? "th");
+  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.getDay()];
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.getMonth()];
+  const h = t.getHours();
+  return day + ", " + month + " " + d + suf + " @ " + ((h + 11) % 12 + 1) + ":" + String(t.getMinutes()).padStart(2, "0") + " " + (h < 12 ? "am" : "pm");
 }
