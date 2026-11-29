@@ -1850,13 +1850,21 @@ def wait_fail(who, until, status):
 
 
 def hold_text(who, until):
-    """The wait a server asked for: up to 1 hour as minutes or seconds, longer as a local time (the day too when it is not today)."""
+    """The wait a server asked for: up to 1 hour as minutes or seconds, longer as a local time ("Mon, Nov 30th @ 10:00 am")."""
     s = max(1, int(round(until - time.time())))
     if s <= 3600:
         return "Too many tries. Try again in %s." % wait_text(s)
-    t = time.localtime(until)
-    fmt = "%H:%M" if time.strftime("%Y-%m-%d", t) == time.strftime("%Y-%m-%d") else "%Y-%m-%d %H:%M"
-    return "The %s asked to wait. Try again after %s." % (who, time.strftime(fmt, t))
+    return "The %s asked to wait. Try again after %s." % (who, wait_end_text(time.localtime(until)))
+
+
+def wait_end_text(t):
+    """A local time as "Mon, Nov 30th @ 10:00 am": fixed English, the same on every client."""
+    d = t.tm_mday
+    suf = "th" if 11 <= d % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(d % 10, "th")
+    days = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return "%s, %s %d%s @ %d:%02d %s" % (days[t.tm_wday], months[t.tm_mon - 1], d, suf, (t.tm_hour + 11) % 12 + 1, t.tm_min,
+                                         "am" if t.tm_hour < 12 else "pm")
 
 
 def retry_hint(hdrs, j):

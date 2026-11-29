@@ -4065,8 +4065,23 @@ def test_a_wait_up_to_1_hour_reads_as_minutes_and_a_longer_one_as_a_time(monkeyp
     monkeypatch.setattr(pa.time, "time", lambda: 1_000_000.0)
     assert pa.hold_text("relay server", 1_000_000 + 3600) == "Too many tries. Try again in 60 minutes."
     assert pa.hold_text("file server", 1_000_000 + 45) == "Too many tries. Try again in 45 seconds."
-    assert re.fullmatch(r"The relay server asked to wait\. Try again after ([0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}\.",
-                        pa.hold_text("relay server", 1_000_000 + 3601))
+    assert re.fullmatch(r"The relay server asked to wait\. Try again after [A-Z][a-z]{2}, [A-Z][a-z]{2} [0-9]{1,2}(st|nd|rd|th) @ "
+                        r"[0-9]{1,2}:[0-9]{2} (am|pm)\.", pa.hold_text("relay server", 1_000_000 + 3601))
+
+
+def test_a_wait_end_reads_as_weekday_month_ordinal_day_and_12_hour_time():
+    import datetime
+
+    def at(y, mo, d, h, mi):
+        return time.struct_time((y, mo, d, h, mi, 0, datetime.date(y, mo, d).weekday(), 0, -1))
+    assert pa.wait_end_text(at(2026, 11, 30, 10, 0)) == "Mon, Nov 30th @ 10:00 am"
+    for d, suf in ((1, "st"), (2, "nd"), (3, "rd"), (4, "th"), (11, "th"), (12, "th"), (13, "th"), (21, "st"), (22, "nd"),
+                   (23, "rd"), (31, "st")):
+        assert pa.wait_end_text(at(2026, 12, d, 9, 5)).split(", ")[1] == "Dec %d%s @ 9:05 am" % (d, suf)
+    assert pa.wait_end_text(at(2026, 12, 1, 12, 0)) == "Tue, Dec 1st @ 12:00 pm"
+    assert pa.wait_end_text(at(2026, 12, 2, 0, 0)) == "Wed, Dec 2nd @ 12:00 am"
+    assert pa.wait_end_text(at(2026, 12, 3, 23, 59)) == "Thu, Dec 3rd @ 11:59 pm"
+    assert pa.wait_end_text(at(2026, 12, 3, 7, 30)) == "Thu, Dec 3rd @ 7:30 am"
 
 
 def test_a_wipe_keeps_the_held_paths(tmp_path):
