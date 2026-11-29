@@ -220,6 +220,20 @@ final class FileTests: XCTestCase {
         XCTAssertNil(a.start(have: 0))
     }
 
+    /// Background retries: the first at once, then 5 s doubling, at most 1 hour apart.
+    func testBackgroundRetryWaits() {
+        XCTAssertEqual((0 ..< 13).map { BackgroundRetry.wait($0) },
+                       [0, 5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600])
+        XCTAssertEqual(BackgroundRetry.wait(-1), 0)
+        XCTAssertEqual(BackgroundRetry.wait(10_000), 3600)
+    }
+
+    /// The automatic download attempts after a failed one: at once, then 5 s, 10 s, 20 s (5 in all).
+    func testDownloadRetryWaits() {
+        XCTAssertEqual((1 ..< Int64(FileRules.downloadTries)).map { FileRules.downloadRetryWait(used: $0) }, [0, 5, 10, 20])
+        XCTAssertEqual(FileRules.downloadRetryWait(used: 0), 0)
+    }
+
     /// A system stop that gained bytes does not count; one that gained none does.
     func testSystemStopWithBytesDoesNotCount() {
         var a = FileRules.Attempts()

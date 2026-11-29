@@ -124,6 +124,10 @@ public enum FileRules {
         private func settled(_ have: Int64) -> Int { openAt >= 0 && have > openAt ? used - 1 : used }
     }
 
+    /// The wait (s) before the next automatic download attempt after `used` attempts: the first
+    /// retry at once, then 5 s, 10 s, 20 s (BackgroundRetry).
+    public static func downloadRetryWait(used: Int64) -> Int64 { BackgroundRetry.wait(Int(max(used, 1) - 1)) }
+
     /// A file URL: https on a pusharmor.com host, port 443, no user name or password.
     public static func fileURLOK(_ s: String) -> Bool {
         guard s.lowercased().hasPrefix("https://"), let c = URLComponents(string: s), c.scheme?.lowercased() == "https",

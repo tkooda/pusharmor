@@ -417,17 +417,17 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
     }
 
     /// App: an ended download is checked. A damaged first blob, a take-over and an error to retry
-    /// start again (the error after a wait).
+    /// start again (the error at once, then after a wait: FileRules.downloadRetryWait).
     private func settle(_ id: Int64, core: Core, cancelled: Bool) {
         let next = try? core.fileCheck(id, dir: dir)
         let used = Int64((try? core.store.file(id))?.attempts ?? 1)
         switch next {
         case .again?, .signAgain?: startDownload(id, core: core, manual: false)
-        case .retry(let w)?: startDownload(id, core: core, manual: false, wait: w, fallback: 30 * max(used, 1))
+        case .retry(let w)?: startDownload(id, core: core, manual: false, wait: w, fallback: FileRules.downloadRetryWait(used: used))
         case nil:
-            // no reply: a take-over starts here at once, a transport error after a wait
+            // no reply: a take-over starts here at once, a transport error as an error to retry
             if let f = try? core.store.file(id), f.state == "pending" {
-                startDownload(id, core: core, manual: false, fallback: cancelled ? nil : 30 * max(used, 1))
+                startDownload(id, core: core, manual: false, fallback: cancelled ? nil : FileRules.downloadRetryWait(used: used))
             }
         default: break
         }

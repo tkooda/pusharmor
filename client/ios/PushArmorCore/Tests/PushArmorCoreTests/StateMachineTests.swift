@@ -1246,8 +1246,8 @@ final class StateMachineTests: XCTestCase {
         XCTAssertEqual(w.take(n.id).count, 1)
     }
 
-    /// An automatic reply the relay server did not send is sent again by itself 15 s later.
-    func testUnsentAutoReplyResentAfter15s() async throws {
+    /// An automatic reply the relay server did not send is sent again by itself at once, then 5 s later.
+    func testUnsentAutoReplyResentAtOnceThenAfter5s() async throws {
         let n = try dev("Ndev"), x = try dev("Xdev")
         await n.core.fetchPeers(force: true)
         await x.core.fetchPeers(force: true)
@@ -1269,17 +1269,19 @@ final class StateMachineTests: XCTestCase {
         _ = try await n.core.startPair(x.id)
         let commit = w.take(x.id)[0]
         w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}")
+        w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}")    // the resend at once fails too
         _ = await x.core.receive(commit, mode: .drain)
         let e = try x.core.store.pairing(n.id)!
         XCTAssertTrue(e.unsent)
         XCTAssertEqual(e.state, .prompted)
         XCTAssertEqual(w.inbox[n.id.text]?.count ?? 0, 0)
         var tries = 0
-        while !waits.release() && tries < 200 {                        // the resend waits 15 s
+        while !waits.release() && tries < 200 {                        // the next resend waits 5 s
             tries += 1
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(waits.all, [15])
+        XCTAssertEqual(w.count("POST", "/v1/pair/" + n.id.text), 2)     // the reply, then once at once
+        XCTAssertEqual(waits.all, [5])
         tries = 0
         while try x.core.store.pairing(n.id)?.state != .replied && tries < 200 {
             tries += 1
@@ -1289,7 +1291,7 @@ final class StateMachineTests: XCTestCase {
         XCTAssertFalse(try x.core.store.pairing(n.id)!.unsent)
         XCTAssertEqual(try x.core.store.pairing(n.id)!.r, e.r)
         XCTAssertEqual(w.take(n.id).count, 1)
-        XCTAssertEqual(waits.all, [15])
+        XCTAssertEqual(waits.all, [5])
     }
 
     /// An unsent reply is not sent again by itself an hour after its first send; app open still sends it.

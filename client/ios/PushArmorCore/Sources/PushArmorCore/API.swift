@@ -206,6 +206,18 @@ public enum RetryPolicy {
     }
 }
 
+/// Background retries (the user is not waiting): the first retry at once, then 5 s, 10 s, 20 s,
+/// ... doubling, at most 1 hour apart. A positive Retry-After still overrides the wait.
+public enum BackgroundRetry {
+    public static let first: Int64 = 5
+    public static let cap: Int64 = 3600
+
+    /// The wait (s) before retry number `n` (0 = the first retry) of one failure run.
+    public static func wait(_ n: Int) -> Int64 {
+        n <= 0 ? 0 : min(first << Int64(min(n - 1, 20)), cap)
+    }
+}
+
 /// the app version that got HTTP 426, kept so the update screen shows on every launch
 /// of that version; a mark left by another version is cleared.
 public enum UpdateGate {
