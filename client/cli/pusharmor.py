@@ -1195,7 +1195,7 @@ class Fail(Exception):
 
 
 class TempFail(Fail):
-    wait = False  # True: the server asked to wait (Retry-After), the message says until when
+    wait = False  # True: the server asked to wait (Retry-After), the message says how long or until when
 
     def __init__(self, msg, status):
         super().__init__(msg, EXIT_TEMP)
@@ -1850,7 +1850,10 @@ def wait_fail(who, until, status):
 
 
 def hold_text(who, until):
-    """The wait a server asked for, as a local time: the day too when it is not today."""
+    """The wait a server asked for: up to 1 hour as minutes or seconds, longer as a local time (the day too when it is not today)."""
+    s = max(1, int(round(until - time.time())))
+    if s <= 3600:
+        return "Too many tries. Try again in %s." % wait_text(s)
     t = time.localtime(until)
     fmt = "%H:%M" if time.strftime("%Y-%m-%d", t) == time.strftime("%Y-%m-%d") else "%Y-%m-%d %H:%M"
     return "The %s asked to wait. Try again after %s." % (who, time.strftime(fmt, t))
@@ -2836,17 +2839,27 @@ def send_push(cx):
 
 def start_receive(cx, since, timeout):
     """listen and pair: subscribe first, report listening, re-send push when it is not confirmed."""
+    s = open_stream(cx, since, timeout)
+    register_receive(cx)
+    return s
+
+
+def open_stream(cx, since, timeout):
     with cx.store.state(write=False) as d:
         s = Stream(d["ntfy"], d["topic"], cx.keys, since, timeout)
-        ok = d.get("push_ok")
     try:
         s.connect()
     except OSError:
         raise TempFail(PUSH_DOWN % urllib.parse.urlsplit(s.url).hostname, 0)
+    return s
+
+
+def register_receive(cx):
+    with cx.store.state(write=False) as d:
+        ok = d.get("push_ok")
     report_listening(cx)
     if not ok or cx.api.push_missing:
         send_push(cx)
-    return s
 
 
 # ---- files: upload and download ----
@@ -3839,8 +3852,18 @@ def cmd_listen(cx, args):
 def listen_loop(cx):
     with cx.store.state(write=False) as d:
         since = d.get("since", "")
-    stream = start_receive(cx, since, LISTEN_TIMEOUT_S)
-    cx.refresh()
+    stream, gap = open_stream(cx, since, LISTEN_TIMEOUT_S), FETCH_GAP_S
+    while True:  # a failed registration is tried again, the wait doubling to 1 hour, or longer when the server asks
+        try:
+            register_receive(cx)
+            cx.refresh()
+            break
+        except TempFail as e:
+            hold = max(cx.api.hold_left("/v1/peers/" + cx.me), cx.api.hold_left("/v1/peers"))
+            left = max(gap, hold)
+            log("warning", str(e) if e.wait and left == hold else "%s Trying again in %s." % (e, wait_text(left)))
+            time.sleep(left)
+            gap = min(gap * 2, 3600)
     sweep(cx)
     log("info", "Listening. Press Ctrl+C to stop.")
     while True:

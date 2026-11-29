@@ -2405,8 +2405,8 @@ def _offline(*a):
 @pytest.mark.parametrize("reply, code, reason", [
     (_offline, pa.EXIT_TEMP, "The relay server could not be reached. Check your internet connection and try again."),
     ((503, {"error": "unavailable"}), pa.EXIT_TEMP, "The relay server is not working right now. Try again later."),
-    ((429, {"error": "rate limited"}, {"retry-after": "120"}), pa.EXIT_TEMP, "The relay server asked to wait. Try again after HH:MM."),
-    ((429, {"error": "rate limited"}, {"retry-after": "30"}), pa.EXIT_TEMP, "The relay server asked to wait. Try again after HH:MM."),
+    ((429, {"error": "rate limited"}, {"retry-after": "120"}), pa.EXIT_TEMP, "Too many tries. Try again in 2 minutes."),
+    ((429, {"error": "rate limited"}, {"retry-after": "30"}), pa.EXIT_TEMP, "Too many tries. Try again in 30 seconds."),
     ((426, {"error": "update required"}), pa.EXIT_ERR,
      "This version of PushArmor is too old. Update PushArmor to continue. Update: `pipx upgrade pusharmor` (or download it from https://pusharmor.com/download)"),
     ((401, {"error": "clock skew"}), pa.EXIT_ERR,
@@ -2505,6 +2505,31 @@ def test_listen_error_is_one_line_and_listening_continues(net, tmp_path, monkeyp
     assert run(b, "listen") == 130
     err = capsys.readouterr().err.splitlines()
     assert "warning: " + pa.UNREACHABLE + " Listening continues." in err and not any("Unable" in x for x in err)
+
+
+def test_listen_retries_a_failed_first_registration_with_backoff(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa, "FETCH_GAP_S", 60)
+    waits, n, real = [], [], pa.time.time
+    monkeypatch.setattr(pa.time, "time", lambda: real() + sum(waits))  # a sleep moves the clock on
+    monkeypatch.setattr(pa.time, "sleep", lambda s: waits.append(s))
+
+    def patch(*x):
+        n.append(1)
+        if len(n) <= 3:
+            return net.reply(503, {})  # the 3 tries of the first start
+        if len(n) == 4:
+            return net.reply(429, {}, {"retry-after": "900"})
+        net.stop.set()  # registered: stop listening
+
+    net.hooks[("PATCH", "peers")] = patch
+    capsys.readouterr()
+    assert run(tmp_path, "listen") == 130
+    assert [w for w in waits if w >= 60] == [60, 900]  # 1 minute, then the Retry-After over the doubled 2 minutes
+    err = capsys.readouterr().err
+    assert "warning: " + pa.SERVER_DOWN + " Trying again in 60 seconds." in err, err
+    assert "warning: Too many tries. Try again in 15 minutes." in err, err
+    assert "Listening. Press Ctrl+C to stop." in err, err
 
 
 def test_listen_ignores_a_check_push_silently(net, tmp_path, monkeypatch, capsys):
@@ -3985,7 +4010,7 @@ def test_the_header_hint_is_kept_and_a_later_run_does_not_call_that_path(net, tm
     capsys.readouterr()
     assert run(tmp_path, "devices") == pa.EXIT_TEMP  # a later run
     assert len(n) == 1
-    assert "The relay server asked to wait. Try again after " in capsys.readouterr().err
+    assert "Too many tries. Try again in 15 minutes." in capsys.readouterr().err
 
 
 def test_refresh_soon_backs_off_after_a_failure(net, tmp_path, monkeypatch):
@@ -4029,11 +4054,19 @@ def test_pair_tells_the_wait_the_relay_server_asked_for(net, tmp_path, monkeypat
     capsys.readouterr()
     assert run(a, "pair", pa.device_id(idb)) == 1
     err = capsys.readouterr().err
-    assert "The relay server asked to wait. Try again after " in err and "did not answer in time" not in err, err
+    assert "Too many tries. Try again in 15 minutes." in err and "did not answer in time" not in err, err
     assert "Waiting for the other device" not in err, err
     capsys.readouterr()
     assert run(a, "pair", pa.device_id(idb)) == 1  # held: no new call
-    assert "The relay server asked to wait. Try again after " in capsys.readouterr().err
+    assert "Too many tries. Try again in 15 minutes." in capsys.readouterr().err
+
+
+def test_a_wait_up_to_1_hour_reads_as_minutes_and_a_longer_one_as_a_time(monkeypatch):
+    monkeypatch.setattr(pa.time, "time", lambda: 1_000_000.0)
+    assert pa.hold_text("relay server", 1_000_000 + 3600) == "Too many tries. Try again in 60 minutes."
+    assert pa.hold_text("file server", 1_000_000 + 45) == "Too many tries. Try again in 45 seconds."
+    assert re.fullmatch(r"The relay server asked to wait\. Try again after ([0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}\.",
+                        pa.hold_text("relay server", 1_000_000 + 3601))
 
 
 def test_a_wipe_keeps_the_held_paths(tmp_path):
