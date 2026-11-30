@@ -121,6 +121,40 @@ class FileDownloadTest {
         assertEquals(30L, FileWork.retryWaitSec(a, 30, 0, t0 + 3595))
     }
 
+    /** A retry_after that ends after the hour mark gives up at once; one that ends at the mark is waited. */
+    @Test fun retryAfterPastTheMarkGivesUp() {
+        val far = f.copy(expires = clockMs / 1000 + 86400)
+        steps += { Fetch.Retry(null) }
+        assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf"))
+        clockMs += 3_000_000
+        steps += { Fetch.Retry(600) }
+        assertEquals(FileDownload.Run.Retry(600), dl.run("k1", far, "a.pdf"))
+        steps += { Fetch.Retry(601) }
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+        assertEquals(3, calls)
+    }
+
+    /** A retry_after longer than the whole hour on the first failure gives up at once. */
+    @Test fun retryAfterLongerThanTheHourGivesUp() {
+        val far = f.copy(expires = clockMs / 1000 + 86400)
+        steps += { Fetch.Retry(3601) }
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+        assertTrue(FileRules.Attempts(1, -1, 1000).giveUp(1000, 3601))
+        assertFalse(FileRules.Attempts(1, -1, 1000).giveUp(1000, 3600))
+        assertFalse(FileRules.Attempts(1, -1, 1000).giveUp(1000, null))
+    }
+
+    /** A system stop: the backoff WorkManager uses is cut to the hour mark, as after a failure; a cancel or replace queues nothing. */
+    @Test fun stopWaitIsCutToTheHourMark() {
+        val t0 = 1_000_000L
+        val a = FileRules.Attempts(3, -1, t0)
+        val system = androidx.work.WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY
+        assertEquals(null, FileWork.stopWaitSec(a, system, 0, t0 + 100)) // 10 s fits before the mark
+        assertEquals(600L, FileWork.stopWaitSec(a, system, 10, t0 + 3000))
+        assertEquals(10L, FileWork.stopWaitSec(a, system, 3, t0 + 3595))
+        assertEquals(null, FileWork.stopWaitSec(a, androidx.work.WorkInfo.STOP_REASON_CANCELLED_BY_APP, 10, t0 + 3000))
+    }
+
     /** A system stop with no bytes gained after the hour mark is the last failure too. */
     @Test fun stopWithNoBytesAfterTheMarkGivesUp() {
         val far = f.copy(expires = clockMs / 1000 + 86400)

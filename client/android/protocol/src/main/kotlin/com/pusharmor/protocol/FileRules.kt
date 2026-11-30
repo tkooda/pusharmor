@@ -108,6 +108,9 @@ object FileRules {
         /** A failure at [now] is the last automatic one: [DOWNLOAD_GIVE_UP_SEC] or more after the first failure. */
         fun giveUp(now: Long): Boolean = failAt > 0 && now - failAt >= DOWNLOAD_GIVE_UP_SEC
 
+        /** As [giveUp], and also when a server wait of [retryAfter] seconds ends after the give-up mark: no retry can run before it. */
+        fun giveUp(now: Long, retryAfter: Long?): Boolean = giveUp(now) || (retryAfter != null && retryAfter > 0 && (leftSec(now) ?: Long.MAX_VALUE) < retryAfter)
+
         /** Seconds from [now] to the give-up mark ([DOWNLOAD_GIVE_UP_SEC] after the first failure); null with no failure. */
         fun leftSec(now: Long): Long? = if (failAt > 0) failAt + DOWNLOAD_GIVE_UP_SEC - now else null
 

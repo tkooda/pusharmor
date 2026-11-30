@@ -22,7 +22,9 @@ import com.pusharmor.app.PaApp
 import com.pusharmor.app.data.Settings
 import com.pusharmor.app.push.PushDispatcher
 import com.pusharmor.app.push.UnifiedPushSupport
+import com.pusharmor.net.ErrorText
 import com.pusharmor.protocol.Countdown
+import com.pusharmor.protocol.engine.ApiResult
 import com.pusharmor.protocol.engine.PairingEngine
 import com.pusharmor.protocol.engine.PairingRow
 import java.util.concurrent.TimeUnit
@@ -43,34 +45,40 @@ object Work {
 
     fun backoffMs(n: Int): Long = if (n == 0) 0 else minOf(RETRY_START_MS shl minOf(n - 1, 10), RETRY_MAX_MS)
 
-    /** The next run of a failed job: [first] is its first failure (0 = this one), [n] the runs so far. null = stop. */
+    /**
+     * The next run of a failed job: [first] is its first failure (0 = this one), [n] the runs so far. null = stop:
+     * [limitMs] from the first failure has passed, or a stored wait ends after that mark. The backoff is cut so
+     * the last run starts at the mark.
+     */
     class Next(val first: Long, val n: Int, val delayMs: Long)
 
     fun next(first: Long, n: Int, now: Long, hintUntil: Long, limitMs: Long): Next? {
         val f = if (first == 0L) now else first
-        if (now - f >= limitMs) return null
-        return Next(f, n + 1, if (hintUntil > now) hintUntil - now else backoffMs(n))
+        val end = f + limitMs
+        if (now >= end) return null
+        if (hintUntil > now) return if (hintUntil > end) null else Next(f, n + 1, hintUntil - now)
+        return Next(f, n + 1, minOf(backoffMs(n), end - now))
     }
 
     /** Time since the first failure of this job, 0 on its first run. */
     fun elapsedMs(input: Data, now: Long): Long = input.getLong("first", 0).let { if (it == 0L) 0 else now - it }
 
-    /** After a failed run: queue the same unique job again with a delay, or stop when [limitMs] from the first failure has passed. */
-    inline fun <reified W : ListenableWorker> again(context: Context, name: String, input: Data, limitMs: Long, hintUntil: Long): ListenableWorker.Result {
-        next(input.getLong("first", 0), input.getInt("n", 0), System.currentTimeMillis(), hintUntil, limitMs)?.let {
-            WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<W>().setConstraints(netConstraints).setInitialDelay(it.delayMs, TimeUnit.MILLISECONDS)
-                    .setInputData(workDataOf("first" to it.first, "n" to it.n)).build())
-        }
+    /** After a failed run: queue the same unique job again with a delay, or stop (and call [onGiveUp]) as [next] says. */
+    inline fun <reified W : ListenableWorker> again(context: Context, name: String, input: Data, limitMs: Long, hintUntil: Long, onGiveUp: () -> Unit = {}): ListenableWorker.Result {
+        val it = next(input.getLong("first", 0), input.getInt("n", 0), System.currentTimeMillis(), hintUntil, limitMs)
+        if (it == null) onGiveUp()
+        else WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<W>().setConstraints(netConstraints).setInitialDelay(it.delayMs, TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf("first" to it.first, "n" to it.n)).build())
         return ListenableWorker.Result.success()
     }
 
     val netConstraints: Constraints get() = net
 
     /** Unique "pair-send-$peer"; taps and the Peers-open re-enqueue use REPLACE. */
-    fun pairSend(context: Context, peerId: String, replace: Boolean, delayMs: Long = 0, since: Long = 0) {
+    fun pairSend(context: Context, peerId: String, replace: Boolean, delayMs: Long = 0, since: Long = 0, first: Long = 0, n: Int = 0) {
         val b = OneTimeWorkRequestBuilder<PairSendWorker>().setConstraints(net)
-            .setInputData(if (since > 0) workDataOf("peer" to peerId, "since" to since) else workDataOf("peer" to peerId))
+            .setInputData(workDataOf("peer" to peerId, "since" to since, "first" to first, "n" to n))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_START_MS, TimeUnit.MILLISECONDS)
         if (delayMs > 0) b.setInitialDelay(delayMs, TimeUnit.MILLISECONDS) else b.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         WorkManager.getInstance(context).enqueueUniqueWork("pair-send-$peerId", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, b.build())
@@ -137,15 +145,22 @@ object Work {
 
 class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     companion object {
-        /**
-         * Server or network errors give up on this run: the first run that starts an hour or more after the first
-         * failure (the 10 s doubling backoff before it sums to about 85 min), as [Work.next] does.
-         */
-        const val RETRY_TRIES = 9
+        /** The end of the pairing countdown of [row] (Countdown.expired from then on). */
+        fun countdownEnd(row: PairingRow, now: Long): Long = minOf(row.startedAt, now) + Countdown.PAIRING_TIMEOUT_DAYS * 24 * 3_600_000L
 
-        /** RETRY: give up (row gone, pairing timed out, or [RETRY_TRIES] runs failed) instead of Result.retry(). */
-        fun exhausted(row: PairingRow?, now: Long, runAttemptCount: Int): Boolean =
-            row == null || Countdown.expired(row.startedAt, now) || runAttemptCount >= RETRY_TRIES
+        /**
+         * RETRY (server or network error) at [now], [first] the first failure of this chain, [n] the runs after it:
+         * null = give up (row gone, pairing timed out, or [Work.GIVE_UP_MS] since [first]); else the wait before the
+         * next run, 10 s doubling, cut so the last run starts at the hour mark (or the end of the countdown).
+         */
+        fun retryWaitMs(row: PairingRow?, first: Long, n: Int, now: Long): Long? {
+            if (row == null || Countdown.expired(row.startedAt, now) || now - first >= Work.GIVE_UP_MS) return null
+            return minOf(Work.BACKOFF_START_MS shl minOf(n, 20), first + Work.GIVE_UP_MS - now, countdownEnd(row, now) - now)
+        }
+
+        /** The end of the automatic resends of an X reply that started at [since] (0: none), or of the countdown. */
+        fun sendEnd(row: PairingRow?, since: Long, now: Long): Long =
+            minOf(if (since > 0) since + PairingEngine.REPLY_RETRY_FOR_MS else Long.MAX_VALUE, row?.let { countdownEnd(it, now) } ?: Long.MAX_VALUE)
     }
 
     override suspend fun doWork(): Result {
@@ -153,27 +168,38 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         val peer = inputData.getString("peer") ?: return Result.success()
         if (g.identity() == null) return Result.success()
         val engine = g.pairing()
+        val n = inputData.getInt("n", 0)
         var now = System.currentTimeMillis()
         var step = engine.sendPending(peer, now, inputData.getLong("since", 0))
         // the first failure is tried again at once; later ones wait the backoff
-        if (step == PairingEngine.SendStep.RETRY && runAttemptCount == 0) {
+        if (step == PairingEngine.SendStep.RETRY && n == 0) {
             now = System.currentTimeMillis()
             step = engine.sendPending(peer, now, inputData.getLong("since", 0))
         }
         return when (step) {
             PairingEngine.SendStep.DONE -> Result.success()
             PairingEngine.SendStep.RETRY -> {
-                val row = g.store.pairing(peer)
-                if (exhausted(row, now, runAttemptCount)) { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError); Result.success() } else Result.retry()
+                val first = inputData.getLong("first", 0).takeIf { it > 0 } ?: now
+                val wait = retryWaitMs(g.store.pairing(peer), first, n, now)
+                if (wait == null) { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError) }
+                else Work.pairSend(applicationContext, peer, replace = true, delayMs = wait, since = inputData.getLong("since", 0), first = first, n = n + 1)
+                Result.success()
             }
             PairingEngine.SendStep.WAIT_UNTIL -> {
                 // never sooner than retry_after: the floor is the stored not-before
-                val nb = g.store.pairing(peer)?.notBefore ?: now
-                Work.pairSend(applicationContext, peer, replace = true, delayMs = (nb - now).coerceAtLeast(1000), since = engine.resendSince)
+                val row = g.store.pairing(peer)
+                val nb = row?.notBefore ?: now
+                val end = sendEnd(row, engine.resendSince, now)
+                // a server wait that ends after the mark: no send can come before it, so stop now as the mark would
+                if (nb > end) {
+                    if (row != null && nb > countdownEnd(row, now)) { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError) }
+                } else Work.pairSend(applicationContext, peer, replace = true, delayMs = (nb - now).coerceAtLeast(1000), since = engine.resendSince)
                 Result.success()
             }
             PairingEngine.SendStep.RESEND -> {
-                Work.pairSend(applicationContext, peer, replace = true, delayMs = engine.resendDelayMs, since = engine.resendSince)
+                // the last resend starts at the end of the resends
+                val delay = minOf(engine.resendDelayMs, sendEnd(g.store.pairing(peer), engine.resendSince, now) - now).coerceAtLeast(0)
+                Work.pairSend(applicationContext, peer, replace = true, delayMs = delay, since = engine.resendSince)
                 Result.success()
             }
             PairingEngine.SendStep.STOP -> { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError); Result.success() }
@@ -212,10 +238,14 @@ class PushPatchWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun doWork(): Result {
         val g = (applicationContext as PaApp).graph
         if (g.identity() == null) return Result.success()
-        val (r, hold) = g.hints.scoped { g.session.patchPushNow(last = Work.elapsedMs(inputData, System.currentTimeMillis()) >= Work.PATCH_GIVE_UP_MS) }
+        var err: ApiResult<*>? = null
+        val (r, hold) = g.hints.scoped { g.session.patchPushNow(last = Work.elapsedMs(inputData, System.currentTimeMillis()) >= Work.PATCH_GIVE_UP_MS) { err = it } }
         return when (r) {
             true -> Result.success()
-            false -> Work.again<PushPatchWorker>(applicationContext, "push-patch", inputData, Work.PATCH_GIVE_UP_MS, hold)
+            // a server wait that ends after the mark makes this the last try: shown as the last try is
+            false -> Work.again<PushPatchWorker>(applicationContext, "push-patch", inputData, Work.PATCH_GIVE_UP_MS, hold) {
+                err?.let { g.settings.set(Settings.K.PUSH_ERROR, ErrorText.reason(it)) }
+            }
             null -> Result.success() // permanent or the last try (see patchPushNow): never retried
         }
     }

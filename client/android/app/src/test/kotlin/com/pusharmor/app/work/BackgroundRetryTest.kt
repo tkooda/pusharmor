@@ -4,6 +4,7 @@ import androidx.work.WorkRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** A background retry runs once at once, then doubles from 5 s up to 1 hour, waits exactly a stored wait in its place, and stops a set time after the first failure. */
@@ -47,5 +48,25 @@ class BackgroundRetryTest {
         assertNull(Work.next(now, 31, now + 24 * 3_600_000L, 0, Work.PATCH_GIVE_UP_MS))
         assertNotNull(Work.next(now, 30, now + 6 * 86_400_000L, 0, Work.LOGOUT_GIVE_UP_MS))
         assertNull(Work.next(now, 31, now + 7 * 86_400_000L, 0, Work.LOGOUT_GIVE_UP_MS))
+    }
+
+    /** The last wait is cut so the last run starts at the mark; a failure there gives up. */
+    @Test fun lastRunStartsAtTheMark() {
+        for (limit in listOf(Work.GIVE_UP_MS, Work.PATCH_GIVE_UP_MS, Work.LOGOUT_GIVE_UP_MS)) {
+            var t = now
+            var x = Work.next(0, 0, t, 0, limit)
+            val runs = mutableListOf(t)
+            while (x != null) { t += x.delayMs; runs += t; x = Work.next(x.first, x.n, t, 0, limit) }
+            assertEquals(now + limit, runs.last())
+            assertTrue(runs.dropLast(1).all { it < now + limit })
+        }
+        assertEquals(600_000L, Work.next(now - 3_000_000, 12, now, 0, Work.GIVE_UP_MS)!!.delayMs)
+    }
+
+    /** A stored wait that ends after the mark stops at once; one that ends at the mark is waited. */
+    @Test fun storedWaitPastTheMarkStops() {
+        assertEquals(600_000L, Work.next(now - 3_000_000, 3, now, now + 600_000, Work.GIVE_UP_MS)!!.delayMs)
+        assertNull(Work.next(now - 3_000_000, 3, now, now + 600_001, Work.GIVE_UP_MS))
+        assertNull(Work.next(0, 0, now, now + Work.GIVE_UP_MS + 1, Work.GIVE_UP_MS))
     }
 }

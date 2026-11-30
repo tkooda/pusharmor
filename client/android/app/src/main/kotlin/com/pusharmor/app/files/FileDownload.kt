@@ -70,8 +70,8 @@ class FileDownload(
                 if (r is Fetch.Retry) {
                     val now = nowSec()
                     val a = s.attempts.failed(now)
-                    // the run at (or past) the give-up mark was the last automatic one
-                    if (a.giveUp(now)) return final(key, s.copy(attempts = a), FinalCode.FAILED, FileRules.DOWNLOAD_FAILED)
+                    // the run at (or past) the give-up mark was the last automatic one, as is one whose retry_after ends past it
+                    if (a.giveUp(now, r.wait)) return final(key, s.copy(attempts = a), FinalCode.FAILED, FileRules.DOWNLOAD_FAILED)
                     store.put(key, s.copy(attempts = a))
                     return Run.Retry(r.wait)
                 }

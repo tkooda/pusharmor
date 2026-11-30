@@ -9,6 +9,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -45,6 +46,15 @@ object FileWork {
     }
 
     /**
+     * After a system stop of run [runAttemptCount] at [now] (WorkManager queues the run again with its backoff):
+     * the wait in seconds that cuts the last backoff wait to the give-up mark, as [retryWaitSec]. null: keep the
+     * backoff, or the job was cancelled or replaced ([stopReason] WorkInfo.STOP_REASON_CANCELLED_BY_APP).
+     */
+    fun stopWaitSec(a: Attempts, stopReason: Int, runAttemptCount: Int, now: Long): Long? =
+        if (stopReason == WorkInfo.STOP_REASON_CANCELLED_BY_APP || stopReason == WorkInfo.STOP_REASON_NOT_STOPPED) null
+        else retryWaitSec(a, null, runAttemptCount, now)
+
+    /**
      * [unmeteredOnly]: the picker allows the file on Wi-Fi only. [manual]: a tap on Download, recorded in the
      * file's folder first and run at once (a queued job is replaced; a run in progress is stopped, and the new
      * run waits for its lock). [delaySec]: wait this long first (a retry_after).
@@ -78,7 +88,12 @@ class FileDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
         // manual or automatic is read from the file's folder, never from this job's run count
         val r = withContext(Dispatchers.IO) {
             val first = g.fileDownload.run(key, f, name) { isStopped }
-            if (!isStopped && FileWork.tryAgainNow(first, g.fileStore.state(key).attempts.used)) g.fileDownload.run(key, f, name) { isStopped } else first
+            val r = if (!isStopped && FileWork.tryAgainNow(first, g.fileStore.state(key).attempts.used)) g.fileDownload.run(key, f, name) { isStopped } else first
+            // queued here: a stopped job's result is not used (its coroutine is cancelled)
+            if (r == FileDownload.Run.Stopped) FileWork.stopWaitSec(g.fileStore.state(key).attempts, stopReason, runAttemptCount, System.currentTimeMillis() / 1000)?.let {
+                FileWork.download(applicationContext, g.fileStore, key, f, name, inputData.getBoolean("unmetered", false), manual = false, delaySec = it)
+            }
+            r
         }
         return when (r) {
             is FileDownload.Run.Retry -> {
