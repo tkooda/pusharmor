@@ -2016,6 +2016,7 @@ class Stream:
         self.resp, self.backoff, self.delay, self.in_long_line = None, 1, False, False
         self.warned = False
         self.fails, self.wait_until, self.up_at = 0, 0, 0
+        self.on_reconnect = None  # called after each reconnect
 
     def connect(self):
         self.in_long_line = False
@@ -2081,6 +2082,8 @@ class Stream:
                     self.delay = True
                     continue
                 self.warned = False
+                if self.on_reconnect:
+                    self.on_reconnect()
             try:
                 line = read_line(self.resp, NTFY_LINE_CAP)
             except (TimeoutError, socket.timeout):
@@ -3023,6 +3026,8 @@ def upload_file(cx, f, length, file_sha256, name):
         if status == 0 or status == 429 or status >= 500:
             attempt += 1
             if attempt < FILE_TRIES and hint <= HOLD_WAIT_MAX_S:
+                if hint:
+                    log("warning", hold_text("relay server", time.time() + hint, "Trying again"))
                 api.sleep(hint or RETRY_WAITS[attempt - 1])
                 continue
             if hint:
@@ -3164,6 +3169,8 @@ def fetch_blob(cx, v, name, out, tries):
             raise FileFail('Unable to download "%s". %s' % (short_name(name), hold_text("file server", time.time() + hint)))
         if tries[0] >= DOWNLOAD_TRIES:
             raise FileFail('Unable to download "%s". %s' % (short_name(name), UNREACHABLE if status == 0 else SERVER_DOWN))
+        if hint:
+            log("warning", hold_text("file server", time.time() + hint, "Trying again"))
         cx.api.sleep(hint or min(2 ** tries[0], 60))
 
 
@@ -3797,6 +3804,12 @@ def pair_one(cx, x):
         if d["peers"][x]["ruling"] == "denied":
             d["peers"][x]["ruling"] = "none"
     stream = start_receive(cx, drain_cache(cx).since, WAIT_TIMEOUT_S)
+
+    def relisten():  # a failed report is tried again at the next wait start or reconnect
+        with contextlib.suppress(TempFail):
+            report_listening(cx)
+
+    stream.on_reconnect = relisten
     sweep(cx)
     deadline, told, first = None, None, True
     while True:
@@ -3858,6 +3871,7 @@ def pair_one(cx, x):
             raise Fail(pair_reason(r))
         if wait != told:
             log("info", wait)
+            relisten()
             told, deadline = wait, time.time() + PAIR_WAIT_S  # each wait ends after PAIR_WAIT_S
         pt = stream.next(deadline)
         if pt is None:

@@ -4412,3 +4412,59 @@ def test_a_wipe_keeps_the_held_paths(tmp_path):
     h.write_text("{}")
     st.wipe()
     assert h.exists()
+
+
+def test_pair_reports_listening_at_the_wait_start_and_after_each_push_reconnect(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    login(monkeypatch, a)
+    idb = login(monkeypatch, b)
+    monkeypatch.setattr(pa, "PAIR_WAIT_S", 1.0)
+    reports, opens, real_open = [], [], net.ntfy_open
+
+    def patch(method, path, headers, body):
+        if b'"listening"' in body:
+            reports.append(len(opens))
+
+    def ntfy_open(url, timeout):
+        if "poll=1" not in url:
+            opens.append(url)
+        return real_open(url, timeout)
+
+    net.hooks[("PATCH", "peers")] = patch
+    monkeypatch.setattr(pa, "ntfy_open", ntfy_open)
+    assert run(a, "pair", pa.device_id(idb)) == 1
+    assert len(opens) >= 3, opens  # the stream timed out and reconnected
+    assert reports[:2] == [1, 1], reports  # subscribed, then the wait start
+    assert set(range(2, len(opens) + 1)) <= set(reports), (reports, len(opens))  # after each reconnect
+
+
+def test_send_file_tells_the_wait_the_relay_server_asked_for_before_trying_again(net, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch)
+    tries = []
+
+    def limited(method, path, headers, body):
+        tries.append(1)
+        if len(tries) < 2:
+            return 429, {"retry-after": "7"}, b'{"error":"rate limited"}'
+
+    net.hooks[("POST", "file")] = limited
+    capsys.readouterr()
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
+    assert len(tries) == 2
+    assert "warning: Too many tries. Trying again in 7 seconds.\n" in capsys.readouterr().err
+
+
+def test_listen_files_tells_the_wait_the_file_server_asked_for_before_trying_again(net, tmp_path, monkeypatch, capsys):
+    a, b, ida, idb, src = _file_pair(net, tmp_path, monkeypatch, os.urandom(500))
+    assert run(a, "send", "-d", pa.device_id(idb), "-f", str(src)) == 0
+    net.get_hook = lambda u, h: None if len(net.gets) > 1 else (429, {"retry-after": "1"}, b"")
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    code, cap = _listen_files(net, b, capsys, "--files", str(dest))
+    assert "warning: Too many tries. Trying again in 1 second.\n" in cap.err, cap.err
+    assert (dest / "report.pdf").read_bytes() == src.read_bytes()
+
+
+def test_columns_is_120_in_tests():
+    assert os.environ.get("COLUMNS") == "120"
