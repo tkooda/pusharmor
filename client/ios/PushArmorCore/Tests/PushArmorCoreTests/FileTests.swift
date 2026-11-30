@@ -301,6 +301,18 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(FileRules.downloadNextWait(used: 2, progressed: false, failFrom: 1000, nowSec: 5000), 0)
     }
 
+    /// A failure gives up at or past 1 hour after the first one, or when its Retry-After wait
+    /// ends past that mark; a wait that ends at the mark still gets its try there.
+    func testDownloadFailureGivesUpOnRetryAfterPastTheMark() {
+        XCTAssertFalse(FileRules.downloadFailureGivesUp(failFrom: nil, nowSec: 5000, retryAfter: 9999))
+        XCTAssertFalse(FileRules.downloadFailureGivesUp(failFrom: 1000, nowSec: 4599, retryAfter: nil))
+        XCTAssertTrue(FileRules.downloadFailureGivesUp(failFrom: 1000, nowSec: 4600, retryAfter: nil))
+        XCTAssertTrue(FileRules.downloadFailureGivesUp(failFrom: 1000, nowSec: 4600, retryAfter: 0))
+        XCTAssertFalse(FileRules.downloadFailureGivesUp(failFrom: 1000, nowSec: 4000, retryAfter: 600))
+        XCTAssertTrue(FileRules.downloadFailureGivesUp(failFrom: 1000, nowSec: 4000, retryAfter: 601))
+        XCTAssertTrue(FileRules.downloadFailureGivesUp(failFrom: 1000, nowSec: 1000, retryAfter: 3601))
+    }
+
     /// A killed process leaves its run open: the next start takes it back when it gained bytes, else keeps it.
     func testKilledRunSettlesAtNextStart() {
         let open = FileRules.Attempts().start(have: 0, nowSec: 0)!.end().start(have: 10, nowSec: 0)!
@@ -1019,6 +1031,42 @@ final class FileTests: XCTestCase {
         XCTAssertTrue(try x.core.fileDownloadStarts(d, task: "e"))
         try x.core.fileTaskEnded(d, task: "e", status: 404, body: nil, blobArrived: false)
         XCTAssertEqual(try x.core.fileCheck(d, dir: dir), .final(.deleted, "Deleted"))
+    }
+
+    /// A Retry-After that ends past 1 hour after the first failure gives up when that failure is
+    /// seen, with no try past the mark; one that ends at the mark still waits for its try there.
+    func testRetryAfterPastTheMarkGivesUp() throws {
+        let w = FakeWorker(), clock = TestClock()
+        let x = try Device(worker: w, clock: clock, name: "Xdev")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("files-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ref = FileRef(url: Self.ref.url, expires: 4_000_000_000, key: Self.ref.key, name: "a.bin", size: 1000,
+                          sha256: Self.ref.sha256)
+        func add() throws -> Int64 { try x.core.store.addFile(Core.receivedFile(ref, historyRowid: 1, now: clock.now)) }
+
+        let id = try add(), d = try add()
+        let first = clock.now
+        for f in [id, d] {
+            XCTAssertTrue(try x.core.fileDownloadStarts(f, task: "a \(f)"))
+            try x.core.fileTaskEnded(f, task: "a \(f)", status: 503, body: nil, blobArrived: false)
+            XCTAssertEqual(try x.core.store.file(f)?.failFrom, first)
+        }
+        clock.now = first + 3000
+        // the wait ends at the mark: the try there still runs
+        XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "b"))
+        try x.core.fileTaskEnded(id, task: "b", status: 429, body: nil, blobArrived: false, retryHeader: 600)
+        XCTAssertEqual(try x.core.store.file(id)?.state, "pending")
+        XCTAssertEqual(try x.core.fileCheck(id, dir: dir), .retry(600))
+        // the wait ends 1 s past the mark: this failure is the last one
+        XCTAssertTrue(try x.core.fileDownloadStarts(d, task: "c"))
+        try x.core.fileTaskEnded(d, task: "c", status: 503, body: nil, blobArrived: false, retryHeader: 601)
+        let g = try XCTUnwrap(try x.core.store.file(d))
+        XCTAssertEqual(g.state, "failed")
+        XCTAssertEqual(g.code, FileRules.FinalCode.failed.rawValue)
+        XCTAssertEqual(g.error, "Download failed")
+        XCTAssertNil(try x.core.fileCheck(d, dir: dir))
+        XCTAssertFalse(try x.core.fileDownloadStarts(d, task: "e"))
     }
 
     func testPruneKeepsHeldCompletions() throws {

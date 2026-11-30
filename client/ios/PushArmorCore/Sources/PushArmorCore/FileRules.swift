@@ -108,6 +108,15 @@ public enum FileRules {
         return nowSec - t >= downloadRetryFor
     }
 
+    /// A failure at `nowSec` ends the automatic download attempts: it is at or past the mark
+    /// (downloadGivesUp), or the server wait `retryAfter` (s, the Retry-After header) ends past it.
+    /// No try runs before that wait ends, so none could run by the mark.
+    public static func downloadFailureGivesUp(failFrom: Int64?, nowSec: Int64, retryAfter: Int64?) -> Bool {
+        guard let t = failFrom else { return false }
+        if let ra = retryAfter, ra > 0 { return nowSec + ra - t > downloadRetryFor }
+        return nowSec - t >= downloadRetryFor
+    }
+
     /// Automatic download attempts of one file, kept across runs. used: attempts counted;
     /// openAt: bytes stored when the current run started, -1 when no run is open; failFrom: Unix s
     /// when the first counted run ended without the file, nil when none. A run is counted when it
