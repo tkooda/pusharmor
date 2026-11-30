@@ -66,8 +66,11 @@ final class FirstPairTests: XCTestCase {
     }
 
     /// A Remove or Codes match failure while another screen shows: the error shows when the main screen appears, once.
-    func testRemoveAndApproveErrorsOffTheMainScreenShowOnTheMainScreen() throws {
+    func testRemoveAndApproveErrorsOffTheMainScreenShowOnTheMainScreen() async throws {
+        let store = try ScreenshotSample.makeStore()
+        let p = try XCTUnwrap(store.peers().first)
         let model = AppModel()
+        model.peers = [p]
         model.phase = .signedOut
         let t = ErrorCopy.text(.remove("Laptop"), .unreachable)
         model.showOnMain(t)
@@ -77,9 +80,53 @@ final class FirstPairTests: XCTestCase {
         model.toast = nil
         model.phase = .main
         XCTAssertNil(model.toast)
+        // Codes match with no Core: the failure is held, then shows on the main screen
+        model.phase = .signedOut
+        _ = await model.approve(p)
+        XCTAssertNil(model.toast)
+        model.phase = .main
+        XCTAssertEqual(model.toast, Core.failText(nil as ApproveOutcome?, .confirm(model.label(p))))
+        // Remove and Send again on Codes match return at once with no Core, so only their source is checked
         let app = try source("App/AppModel.swift")
-        XCTAssertTrue(app.contains("if let t = Core.failText(out, .remove(label(p))) { showOnMain(t) }"))
-        XCTAssertTrue(app.contains("reload()\n            if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t) }"))
-        XCTAssertFalse(app.contains("if phase == .main, let t = Core.failText(out, .remove(label(p)))"))
+        XCTAssertFalse(app.contains("phase == .main, let t = Core.failText"))
+    }
+
+    /// A Reject failure while another screen shows: the error shows when the main screen appears.
+    func testRejectErrorOffTheMainScreenShowsOnTheMainScreen() async throws {
+        let store = try ScreenshotSample.makeStore()
+        let p = try XCTUnwrap(store.peers().first)
+        let model = AppModel()
+        model.peers = [p]
+        model.phase = .signedOut
+        await model.deny(p)                                                 // no Core: the reject fails
+        XCTAssertNil(model.toast)
+        model.phase = .main
+        XCTAssertEqual(model.toast, Core.failText(nil as ApproveOutcome?, .reject(model.label(p))))
+    }
+
+    /// Two errors held off the main screen: both show, in turn, each when the banner before it goes.
+    func testHeldErrorsShowInTurn() {
+        let model = AppModel()
+        model.phase = .signedOut
+        let a = ErrorCopy.text(.remove("Laptop"), .unreachable)
+        let b = ErrorCopy.text(.remove("Phone"), .unreachable)
+        model.showOnMain(a)
+        model.showOnMain(b)
+        model.phase = .main
+        XCTAssertEqual(model.toast, a)
+        model.toast = nil
+        XCTAssertEqual(model.toast, b)
+        model.toast = nil
+        XCTAssertNil(model.toast)
+    }
+
+    /// Log out drops the held errors: none shows after the next log in.
+    func testLogOutDropsHeldErrors() async {
+        let model = AppModel()
+        model.phase = .signedOut
+        model.showOnMain(ErrorCopy.text(.remove("Laptop"), .unreachable))
+        await model.signOut()
+        model.phase = .main
+        XCTAssertNil(model.toast)
     }
 }

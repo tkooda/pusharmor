@@ -270,46 +270,50 @@ extension Core {
         replyRetryLock.unlock()
         guard started else { return }
         Task {
-            defer {
-                replyRetryLock.lock()
-                replyRetrying.remove(peer)
-                replyTapShown[peer] = nil
-                replyRetryLock.unlock()
-            }
             var tries = 0
             var last = first
             var showed = shown
             while true {
-                // a Reply tap showed its failure while this task ran
-                replyRetryLock.lock()
-                if let r = replyTapShown.removeValue(forKey: peer) { last = r; showed = true }
-                replyRetryLock.unlock()
-                guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { return }
-                let now = clock()
-                let deadline = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
-                let wait: Int64
-                if now < e.notBefore {
-                    guard e.notBefore <= deadline else {
-                        if !(showed && last == .rateLimited(e.notBefore)) { onReplyGaveUp?(peer, .rateLimited(e.notBefore)) }
-                        return
+                run: while true {
+                    // a Reply tap showed its failure while this task ran
+                    replyRetryLock.lock()
+                    if let r = replyTapShown.removeValue(forKey: peer) { last = r; showed = true }
+                    replyRetryLock.unlock()
+                    guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { break run }
+                    let now = clock()
+                    let deadline = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
+                    let wait: Int64
+                    if now < e.notBefore {
+                        guard e.notBefore <= deadline else {
+                            if !(showed && last == .rateLimited(e.notBefore)) { onReplyGaveUp?(peer, .rateLimited(e.notBefore)) }
+                            break run
+                        }
+                        wait = e.notBefore - now
+                    } else {
+                        guard now < deadline else {
+                            if case .waiting(let until) = last { last = until > now ? .rateLimited(until) : .result("failed") }
+                            else if showed { break run }
+                            onReplyGaveUp?(peer, last)
+                            break run
+                        }
+                        wait = min(BackgroundRetry.wait(tries), deadline - now)
+                        tries += 1
                     }
-                    wait = e.notBefore - now
-                } else {
-                    guard now < deadline else {
-                        if case .waiting(let until) = last { last = until > now ? .rateLimited(until) : .result("failed") }
-                        else if showed { return }
-                        onReplyGaveUp?(peer, last)
-                        return
-                    }
-                    wait = min(BackgroundRetry.wait(tries), deadline - now)
-                    tries += 1
+                    if wait > 0 { await replyRetrySleep(Double(wait)) }
+                    guard let cur = try? store.pairing(peer), cur.role == .x, cur.authorized, cur.unsent else { break run }
+                    let res = await sendReply(cur)
+                    if res == .sent { break run }
+                    last = res
+                    showed = false
                 }
-                if wait > 0 { await replyRetrySleep(Double(wait)) }
-                guard let cur = try? store.pairing(peer), cur.role == .x, cur.authorized, cur.unsent else { return }
-                let res = await sendReply(cur)
-                if res == .sent { return }
-                last = res
-                showed = false
+                // a Reply tap that failed while this task was ending joins it, so its reply is still resent
+                replyRetryLock.lock()
+                let joined = replyTapShown.removeValue(forKey: peer)
+                if joined == nil { replyRetrying.remove(peer) }
+                replyRetryLock.unlock()
+                guard let r = joined else { return }
+                last = r
+                showed = true
             }
         }
     }

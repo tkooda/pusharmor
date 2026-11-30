@@ -57,7 +57,11 @@ final class AppModel: ObservableObject {
     @Published var deleteProgress: DeleteProgress?
     /// The bottom banner: every transient message, success or failure. A new text
     /// clears toastIsSuccess; a successful send sets it right after.
-    @Published var toast: String? { willSet { toastIsSuccess = false } }
+    @Published var toast: String? {
+        willSet { toastIsSuccess = false }
+        // the banner went: the next held error shows
+        didSet { if toast == nil { showHeldGaveUps() } }
+    }
     /// The banner shows a success check and goes after about 2 s.
     @Published var toastIsSuccess = false
     /// Only a launch failure (the store did not open) still shows as an alert.
@@ -864,6 +868,8 @@ final class AppModel: ObservableObject {
     /// logged out here at once; the relay server call runs after and is retried on
     /// later app opens until it goes through.
     func signOut() async {
+        // errors held for this account do not show after the next log in
+        held = []
         guard let core = core else { return }
         caption = S.stepLoggingOut
         logoutDone = 0
@@ -929,27 +935,31 @@ final class AppModel: ObservableObject {
     /// Automatic reply resends gave up: the pairing error, with the failure that ended them.
     /// Off the main screen it is held and shows when the main screen appears.
     func replyGaveUp(_ peer: PeerId, _ r: PairSendResult) {
-        guard phase == .main else { heldGaveUps.append((peer, r)); return }
+        guard phase == .main else { held.append(.gaveUp(peer, r)); return }
         guard let p = peers.first(where: { $0.id == peer }),
               let t = Core.pairAgainToast(.success(r), name: label(p)) else { return }
         toast = t
     }
-    /// Reply give-ups that came while another screen showed.
-    private var heldGaveUps: [(PeerId, PairSendResult)] = []
-    /// Errors that came while another screen showed.
-    private var heldToasts: [String] = []
+    private enum Held {
+        case gaveUp(PeerId, PairSendResult)
+        case text(String)
+    }
+    /// Reply give-ups and errors that came while another screen showed, in the order they came.
+    private var held: [Held] = []
     /// An error for the main screen: off it, it is held and shows when the main screen appears.
     func showOnMain(_ t: String) {
-        guard phase == .main else { heldToasts.append(t); return }
+        guard phase == .main else { held.append(.text(t)); return }
         toast = t
     }
+    /// On the main screen with no banner showing, the next held error shows; the others
+    /// show in turn, each when the banner before it goes.
     private func showHeldGaveUps() {
-        let held = heldGaveUps
-        heldGaveUps = []
-        for (peer, r) in held { replyGaveUp(peer, r) }
-        let toasts = heldToasts
-        heldToasts = []
-        for t in toasts { showOnMain(t) }
+        while phase == .main, toast == nil, !held.isEmpty {
+            switch held.removeFirst() {
+            case .gaveUp(let peer, let r): replyGaveUp(peer, r)
+            case .text(let t): showOnMain(t)
+            }
+        }
     }
     /// Reply: one run per device at a time, so a double tap sends one pair message.
     func reply(_ p: Peer) async {
@@ -1010,14 +1020,14 @@ final class AppModel: ObservableObject {
         guard let core = core else { return }
         let r = await core.postApprove(p.id, fresh: false)
         reload()
-        if phase == .main, let t = Core.failText(r, .confirm(label(p))) { toast = t }
+        if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t) }
     }
 
     func deny(_ p: Peer) async {
         await once("deny:" + p.id.text) {
             let r = await core?.deny(p.id)
             reload()
-            if phase == .main, let t = Core.failText(r, .reject(label(p))) { toast = t }
+            if let t = Core.failText(r, .reject(label(p))) { showOnMain(t) }
         }
     }
 
