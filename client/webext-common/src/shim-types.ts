@@ -53,7 +53,7 @@ export interface Browser {
     getPlatformInfo(): Promise<{ os: string }>;
     onConnect?: Event<(p: PortLike) => void>;
     /** Chrome 116+, Firefox 129+ */
-    getContexts?(f: { contextTypes: string[] }): Promise<{ tabId: number; windowId: number; documentUrl?: string }[]>;
+    getContexts?(f: { contextTypes: string[] }): Promise<{ contextType?: string; tabId: number; windowId: number; documentUrl?: string }[]>;
   };
   storage: {
     local: StorageArea;

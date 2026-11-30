@@ -55,9 +55,10 @@ export function basePlatform(b: Browser, name: "chrome" | "firefox", isAndroid: 
       for (const id of Object.keys(await b.notifications.getAll())) await b.notifications.clear(id);
     },
     async viewOpen(tabId) {
-      // no tab: a popup, or any open page (the Firefox for Android popup is full screen); no getContexts: open
+      // no tab: a popup, or a tab showing popup.html (the Firefox for Android popup is full screen), not page.html; a tab id: that tab; no getContexts: open
       const views = await b.runtime.getContexts?.({ contextTypes: tabId === undefined ? ["POPUP", "TAB"] : ["TAB"] });
-      return !views || views.some((v) => tabId === undefined || v.tabId === tabId);
+      const popupPage = (v: { contextType?: string; documentUrl?: string }) => v.contextType === "POPUP" || /\/popup\.html$/.test((v.documentUrl ?? "").split(/[?#]/)[0]);
+      return !views || views.some((v) => (tabId === undefined ? popupPage(v) : v.tabId === tabId));
     },
     async openTab(url, active) {
       const t = await b.tabs.create({ url, active });
