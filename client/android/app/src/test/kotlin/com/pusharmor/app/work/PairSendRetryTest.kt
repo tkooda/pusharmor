@@ -3,11 +3,13 @@ package com.pusharmor.app.work
 import com.pusharmor.protocol.Countdown
 import com.pusharmor.protocol.PairRole
 import com.pusharmor.protocol.PairState
+import com.pusharmor.protocol.engine.ApiResult
 import com.pusharmor.protocol.engine.PairingEngine
 import com.pusharmor.protocol.engine.PairingRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.pusharmor.net.ErrorText
 import org.junit.Test
 
 /** A pair send that keeps failing on the network or the server gives up an hour after the first failure; the last run starts at the hour mark. */
@@ -45,5 +47,15 @@ class PairSendRetryTest {
         assertEquals(now + 1000 + PairingEngine.REPLY_RETRY_FOR_MS, PairSendWorker.sendEnd(row, now + 1000, now + 2000))
         assertEquals(now + Countdown.PAIRING_TIMEOUT_DAYS * day, PairSendWorker.sendEnd(row, 0, now))
         assertTrue(PairSendWorker.sendEnd(null, 0, now) == Long.MAX_VALUE)
+    }
+
+    /** A server wait that ends past the hour mark of an X reply, inside the countdown, gives up with the wait shown. */
+    @Test fun waitPastTheMarkGivesUpWithTheWait() {
+        val end = PairSendWorker.sendEnd(row, now, now + 1000)
+        val r = PairSendWorker.waitGiveUp(row, end + 1, end, end - 89_500)
+        assertEquals("Too many tries. Try again in 2 minutes.", ErrorText.reason(r!!))
+        assertEquals(1L, (PairSendWorker.waitGiveUp(row, end + 1, end, end) as ApiResult.Http).retryAfter)
+        assertNull(PairSendWorker.waitGiveUp(row, end, end, now))
+        assertNull(PairSendWorker.waitGiveUp(null, end + 1, end, now))
     }
 }

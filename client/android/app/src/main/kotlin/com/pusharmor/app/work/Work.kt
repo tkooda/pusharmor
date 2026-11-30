@@ -161,6 +161,13 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         /** The end of the automatic resends of an X reply that started at [since] (0: none), or of the countdown. */
         fun sendEnd(row: PairingRow?, since: Long, now: Long): Long =
             minOf(if (since > 0) since + PairingEngine.REPLY_RETRY_FOR_MS else Long.MAX_VALUE, row?.let { countdownEnd(it, now) } ?: Long.MAX_VALUE)
+
+        /**
+         * WAIT_UNTIL: a stored server wait that ends at [notBefore], past [end], gives up with the 429 it came from
+         * (no request was made this run); null = no give-up (row gone, or the wait ends in time).
+         */
+        fun waitGiveUp(row: PairingRow?, notBefore: Long, end: Long, now: Long): ApiResult<*>? =
+            if (row == null || notBefore <= end) null else ApiResult.Http(429, null, retryAfter = ((notBefore - now + 999) / 1000).coerceAtLeast(1))
     }
 
     override suspend fun doWork(): Result {
@@ -192,7 +199,7 @@ class PairSendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 val end = sendEnd(row, engine.resendSince, now)
                 // a server wait that ends after the mark: no send can come before it, so stop now as the mark would
                 if (nb > end) {
-                    if (row != null && nb > countdownEnd(row, now)) { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, engine.lastError) }
+                    waitGiveUp(row, nb, end, now)?.let { engine.onSendExhausted(peer); g.session.pairSendFailed(peer, it) }
                 } else Work.pairSend(applicationContext, peer, replace = true, delayMs = (nb - now).coerceAtLeast(1000), since = engine.resendSince)
                 Result.success()
             }
