@@ -99,6 +99,17 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 
 ## Changes since 0.0.57
 
+- Device names show the device ID only when two paired devices share a name.
+  A device that is not paired shows its ID when any other device has its name.
+- If two devices have the same Device ID, the error names both and says how to remove one:
+  pusharmor delete ID
+  On a terminal, `pusharmor delete` now asks which one to remove.
+- A device name over 32 characters is refused with a message that says so.
+- A device with no name reads {UNKNOWN}, without quotes.
+- Long file names in error lines are cut in the middle.
+
+## Changes since 0.0.59
+
 - `pusharmor send` no longer sends to all paired devices. It needs `-d` with one device ID,
   or several separated by commas (`-d ID1,ID2`); `send --file` too.
 - `pusharmor devices` does not wait. When the relay server is busy, it stops at once with
@@ -115,11 +126,6 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
   then by platform and ID.
 - `pusharmor listen` without `--files DIR` prints a `Not saved:` line for each received file,
   with the file name, the sending device, and how to get the file.
-- Device names show the device ID only when two paired devices share a name.
-  A device that is not paired shows its ID when any other device has its name.
-- If two devices have the same Device ID, the error names both and says how to remove one:
-  pusharmor delete ID
-  On a terminal, `pusharmor delete` now asks which one to remove.
-- A device name over 32 characters is refused with a message that says so.
-- A device with no name reads {UNKNOWN}, without quotes.
-- Long file names in error lines are cut in the middle.
+- `pusharmor -v` shows the version, like `pusharmor --version`.
+- `pusharmor listen` retries instead of exiting, and honors the relay server's wait.
+- A missing `cryptography` package now names the Python and the error.

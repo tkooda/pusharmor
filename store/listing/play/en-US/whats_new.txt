@@ -1,1 +1,1 @@
-Devices now lists the devices you are pairing with first, above the devices waiting to pair.
+Tap a device's ID in Settings or Devices to copy it. A pencil button renames this device. Pairing replies are retried automatically, and a clearer error shows if one cannot be sent. Wait messages now say how long to wait, or when the wait ends. Retries honor the relay server's wait, and file downloads retry for up to 1 hour. Up to 25 devices per account.
