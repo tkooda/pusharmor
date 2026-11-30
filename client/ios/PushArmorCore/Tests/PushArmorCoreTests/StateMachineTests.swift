@@ -1313,7 +1313,7 @@ final class StateMachineTests: XCTestCase {
             tries += 1
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertLessThan(clock.now - t0, 3600)
+        XCTAssertLessThanOrEqual(clock.now - t0, 3600)
         XCTAssertTrue(try x.core.store.pairing(n.id)!.unsent)
         XCTAssertEqual(try x.core.store.pairing(n.id)!.state, .prompted)
         let sends = w.count("POST", "/v1/pair/")
@@ -1326,6 +1326,82 @@ final class StateMachineTests: XCTestCase {
         XCTAssertEqual(try x.core.store.pairing(n.id)!.state, .replied)
         XCTAssertFalse(try x.core.store.pairing(n.id)!.unsent)
         XCTAssertEqual(w.take(n.id).count, 1)
+    }
+
+    final class ReplyRetryLog: @unchecked Sendable {
+        let lock = NSLock()
+        var at: [Int64] = []
+        func add(_ t: Int64) { lock.lock(); at.append(t); lock.unlock() }
+    }
+
+    private func waitReplyRetryEnd(_ x: Device) async throws {
+        var tries = 0
+        while tries < 300 {
+            x.core.replyRetryLock.lock(); let running = !x.core.replyRetrying.isEmpty; x.core.replyRetryLock.unlock()
+            if !running { break }
+            tries += 1
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// The last automatic resend runs at the 1 hour mark, then the task stops.
+    func testUnsentAutoReplyLastResendAtTheHourMark() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let log = ReplyRetryLog()
+        x.core.replyRetrySleep = { c.now += Int64($0); log.add(c.now) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        let e = try x.core.store.pairing(n.id)!
+        let mark = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
+        XCTAssertEqual(log.at.last, mark)
+        XCTAssertEqual(clock.now, mark)
+        XCTAssertTrue(e.unsent)
+        let sends = w.count("POST", "/v1/pair/")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(w.count("POST", "/v1/pair/"), sends)
+    }
+
+    /// A server wait ending exactly at the 1 hour mark is honored with a send at the mark;
+    /// one ending past the mark gets no further send.
+    func testUnsentAutoReplyServerWaitAtTheHourMark() async throws { try await serverWaitCase(past: false) }
+    func testUnsentAutoReplyServerWaitPastTheHourMark() async throws { try await serverWaitCase(past: true) }
+
+    private func serverWaitCase(past: Bool) async throws {
+        do {
+            let n = try dev("Ndev"), x = try dev("Xdev")
+            await n.core.fetchPeers(force: true)
+            await x.core.fetchPeers(force: true)
+            let c = clock!
+            let log = ReplyRetryLog()
+            x.core.replyRetrySleep = { d in
+                c.now += Int64(d)
+                log.add(c.now)
+                if log.at.count == 1, var e = try? x.core.store.pairing(n.id) {   // the server sets a wait
+                    e.notBefore = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor + (past ? 10 : 0)
+                    try? x.core.store.savePairing(e)
+                }
+            }
+            _ = try await n.core.startPair(x.id)
+            let commit = w.take(x.id)[0]
+            for _ in 0..<10 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+            _ = await x.core.receive(commit, mode: .drain)
+            try await waitReplyRetryEnd(x)
+            let e = try x.core.store.pairing(n.id)!
+            let mark = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
+            if past {
+                XCTAssertEqual(log.at.count, 1)
+                XCTAssertLessThan(clock.now, mark)
+            } else {
+                XCTAssertEqual(log.at.last, mark)
+            }
+            w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+        }
     }
 
     /// N committed, then X replied: plain waiting until 2 minutes pass with no answer, then the
