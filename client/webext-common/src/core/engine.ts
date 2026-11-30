@@ -820,10 +820,10 @@ export class Engine {
   }
 
   /** X: send (or re-send) the reply of an authorized entry, same r_X. */
-  sendReply(from: string, auto = false): Promise<PairPost | null> {
+  sendReply(from: string, auto = false, tap = false): Promise<PairPost | null> {
     let run = this.replying.get(from);
     if (!run) {
-      run = this.doSendReply(from, auto).finally(() => this.replying.delete(from));
+      run = this.doSendReply(from, auto, tap).finally(() => this.replying.delete(from));
       this.replying.set(from, run);
     }
     return run;
@@ -831,7 +831,7 @@ export class Engine {
 
   private replying = new Map<string, Promise<PairPost | null>>();
 
-  private async doSendReply(from: string, auto = false): Promise<PairPost | null> {
+  private async doSendReply(from: string, auto = false, tap = false): Promise<PairPost | null> {
     const self = await this.self();
     const e = await getEntry(this.p.storageLocal, from);
     const peer = await this.db.peer(from);
@@ -870,7 +870,7 @@ export class Engine {
         if (within && auto && n === 0) {
           // the first failure of a run: one more send at once, no timer
           await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
-          return this.doSendReply(from, false);
+          return this.doSendReply(from, false, tap);
         }
         // a first failure not sent by itself (a tap, an open): the first wait; the last wait is cut to the end (Chrome runs it 30 s ahead at the soonest)
         if (within) this.p.alarmAt("pair:" + from, Math.min(now(this.p) + this.retryWait(Math.max(n - 1, 0)), end));
@@ -879,7 +879,8 @@ export class Engine {
       if (upd.unsent && !upd.reply_gave_up && (!within || (res.notBefore !== undefined && res.notBefore > end))) {
         upd.reply_gave_up = true;
         const err = res.err ?? new ReasonError(sendResultText("", res.result).split("\n")[1]);
-        this.p.notify("d:" + from, T.appName, failText("pair", err, { name: await this.halfName(from) }));
+        // a tap in the popup shows the error there (pairSent): no notification as well
+        if (!tap) this.p.notify("d:" + from, T.appName, failText("pair", err, { name: await this.halfName(from) }));
       }
     }
     await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
@@ -1074,7 +1075,7 @@ export class Engine {
       throw this.heldError(e.not_before);
     }
     await this.p.storageLocal.set({ [pairKeyOf(x)]: { ...e, wait_from: t } satisfies PairEntry });
-    this.pairSent(e.role === "N" ? await this.sendStored(x, "commit", self) : await this.sendReply(x));
+    this.pairSent(e.role === "N" ? await this.sendStored(x, "commit", self) : await this.sendReply(x, false, true));
   }
 
   /**
@@ -1101,7 +1102,7 @@ export class Engine {
       if (!e || e.role !== "X" || e.state !== "prompted") return;
       await this.p.storageLocal.set({ [pairKeyOf(x)]: { ...e, authorized: true, unsent: true, wait_from: now(this.p) } satisfies PairEntry });
     });
-    this.pairSent(await this.sendReply(x));
+    this.pairSent(await this.sendReply(x, false, true));
   }
 
   /** Approve on a peer in state shown (step 7). */

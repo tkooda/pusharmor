@@ -110,3 +110,16 @@ test("a server wait of more than an hour gives up with the time to try again aft
   assert.ok(body.startsWith("Unable to pair with " + name + ".\nThe relay server asked to wait. Try again after "), body);
   assert.equal(b.p.alarms.has("pair:" + a.id), false);
 });
+
+test("a Reply tap that gives up shows the error in the popup only; a background give-up still notifies", async () => {
+  const { w, a, b, clock } = await setup("chrome");
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  await deliver(w, b);
+  const t0 = (await getEntry(b.p.storageLocal, a.id))!.reply_fail_at!;
+  const note = "d:" + a.id;
+  clock.t = t0 + HOUR + 1000;
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 1 });
+  await assert.rejects(b.e.pairReplyTap(a.id)); // the popup shows the error
+  assert.equal(b.p.notes.has(note), false); // no notification as well
+  assert.equal((await getEntry(b.p.storageLocal, a.id))!.reply_gave_up, true);
+});
