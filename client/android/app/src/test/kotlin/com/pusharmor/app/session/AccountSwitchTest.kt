@@ -1,6 +1,7 @@
 package com.pusharmor.app.session
 
 import androidx.test.core.app.ApplicationProvider
+import com.pusharmor.app.BuildConfig
 import com.pusharmor.app.FakeAndroidKeyStore
 import com.pusharmor.app.PaApp
 import com.pusharmor.app.TestApp
@@ -316,5 +317,28 @@ class AccountSwitchTest {
         assertNull(g.dao.self())
         assertEquals(Session.Start.SIGN_IN, vm.start.value)
         assertEquals("register", vm.signInPurpose.value)
+    }
+
+    /** An unknown row of an account that was archived during an app update becomes a normal row when that account is switched in. */
+    @Test fun archivedAccountReparsesUnknownRowsOnSwitchIn() = io {
+        g.session.prepareEmail("a@x.com")
+        register("tA", "a@x.com")
+        g.session.signOut()
+        g.session.prepareEmail("b@x.com")
+        register("tB", "b@x.com")
+        g.settings.set(Settings.K.LAST_RUN_VERSION, "0.0.1")
+        g.dao.insertHistory(HistoryEntity(direction = "RECEIVED", peerId = null, type = "unknown", content = "future", n = 5, pairingId = null,
+            at = System.currentTimeMillis(), read = false, results = "", count = 1, msgId = "abc_-9", json = "{\"n\":5,\"id\":\"abc_-9\",\"show\":true,\"text\":\"hello\"}"))
+        g.session.signOut()
+
+        // the update starts while A is active
+        g.session.prepareEmail("a@x.com")
+        g.settings.set(Settings.K.LAST_RUN_VERSION, BuildConfig.VERSION_NAME)
+
+        g.session.prepareEmail("b@x.com")
+        val row = g.dao.newestHistory()!!
+        assertEquals("text", row.type)
+        assertEquals("hello", row.content)
+        assertEquals(BuildConfig.VERSION_NAME, g.settings.get(Settings.K.LAST_RUN_VERSION))
     }
 }

@@ -83,7 +83,7 @@ class Settings(private val context: Context, private val dao: PaDao) {
         /** The settings file keys that belong to the active account; push, theme, channels, and notices stay with the device. */
         val ACCOUNT_PREFS: List<Preferences.Key<*>> = listOf(K.SHOW_ALL, K.TAP_OPENS_LINK, K.HISTORY_DAYS, K.SHARE_OFF, K.LOCK_SCREEN, K.WATCH,
             K.SHOW_CONTENT, K.PUSH_MISSING, K.PATCH_BAD_ID, K.PUSH_ERROR, K.PAIR_ERROR, K.RELAY_FAULT, K.BANNER, K.LAST_FETCH, K.LAST_REFRESH, K.LAST_SEND_TO,
-            K.FILE_WIFI, K.FILE_MOBILE, K.FILE_STORAGE)
+            K.FILE_WIFI, K.FILE_MOBILE, K.FILE_STORAGE, K.LAST_RUN_VERSION)
 
         /** One lock in the process: a deferred move never interleaves with a [set] of the keys it moves. */
         private val dbLock = Any()

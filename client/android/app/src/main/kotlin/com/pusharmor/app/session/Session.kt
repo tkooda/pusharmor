@@ -31,6 +31,7 @@ import com.pusharmor.protocol.allSet
 import com.pusharmor.protocol.engine.ApiResult
 import com.pusharmor.protocol.engine.ClockSkew
 import com.pusharmor.protocol.engine.Outbox
+import com.pusharmor.protocol.engine.ReceiveEngine
 import com.pusharmor.protocol.engine.renameChunked
 import com.pusharmor.store.PaDatabase
 import com.pusharmor.store.SelfEntity
@@ -220,6 +221,10 @@ class Session(private val g: Graph) {
         g.keysOrNull = if (target == null) null else KeystoreKeyOps.load()
         g.bootOffsetS = 0
         if (target != null) g.slots.drop(target)
+        // the account switched in may have unknown rows a newer app version can read (a failure tries again next start)
+        try {
+            ReceiveEngine.reparseOnVersionChange(g.store, BuildConfig.VERSION_NAME, { s.get(Settings.K.LAST_RUN_VERSION) }) { s.set(Settings.K.LAST_RUN_VERSION, it) }
+        } catch (e: Exception) { }
         Work.scheduleDaily(g.app)
     }
 
