@@ -234,7 +234,8 @@ extension Core {
     }
 
     /// X: send (or re-send) the reply of an entry with the same r_X. Waits for not_before.
-    public func sendReply(_ e: PairingEntry, nse: Bool = false) async -> PairSendResult {
+    /// `shown`: the caller shows the result itself (Reply), so a give-up with that same failure is not reported again.
+    public func sendReply(_ e: PairingEntry, nse: Bool = false, shown: Bool = false) async -> PairSendResult {
         let now = clock()
         guard now >= e.notBefore else { return .waiting(e.notBefore) }
         guard let me = try? myId(), let p = try? store.peer(e.peerId), let enc = p.listEncPub, let rX = e.r,
@@ -250,7 +251,7 @@ extension Core {
             }
             try store.savePairing(cur)
         }
-        if res != .sent && !nse { startReplyRetry(e.peerId, last: res) }
+        if res != .sent && !nse { startReplyRetry(e.peerId, last: res, shown: shown) }
         return res
     }
 
@@ -259,8 +260,9 @@ extension Core {
     /// "sent", when the entry is gone or no longer authorized and unsent, or about an hour after
     /// the reply's first send (replyRetryFor); the last resend runs at that mark. A new entry for the same peer is sent by the same task.
     /// Giving up at the mark, or on a server wait that ends past it, calls onReplyGaveUp with the failure that ended it
-    /// (`last`: the failed send that started the task, then each failed resend).
-    func startReplyRetry(_ peer: PeerId, last first: PairSendResult) {
+    /// (`last`: the failed send that started the task, then each failed resend). A "waiting" last resend
+    /// reports the server's wait. `shown`: the caller showed `first`, so a give-up with it before any resend is not reported.
+    func startReplyRetry(_ peer: PeerId, last first: PairSendResult, shown: Bool = false) {
         replyRetryLock.lock()
         let started = replyRetrying.insert(peer).inserted
         replyRetryLock.unlock()
@@ -273,16 +275,25 @@ extension Core {
             }
             var tries = 0
             var last = first
+            var showed = shown
             while true {
                 guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { return }
                 let now = clock()
                 let deadline = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
                 let wait: Int64
                 if now < e.notBefore {
-                    guard e.notBefore <= deadline else { onReplyGaveUp?(peer, .rateLimited(e.notBefore)); return }
+                    guard e.notBefore <= deadline else {
+                        if !(showed && last == .rateLimited(e.notBefore)) { onReplyGaveUp?(peer, .rateLimited(e.notBefore)) }
+                        return
+                    }
                     wait = e.notBefore - now
                 } else {
-                    guard now < deadline else { onReplyGaveUp?(peer, last); return }
+                    guard now < deadline else {
+                        if case .waiting(let until) = last { last = .rateLimited(until) }
+                        else if showed { return }
+                        onReplyGaveUp?(peer, last)
+                        return
+                    }
                     wait = min(BackgroundRetry.wait(tries), deadline - now)
                     tries += 1
                 }
@@ -291,6 +302,7 @@ extension Core {
                 let res = await sendReply(cur)
                 if res == .sent { return }
                 last = res
+                showed = false
             }
         }
     }
@@ -400,7 +412,7 @@ extension Core {
             return e
         }
         guard let entry = e else { return nil }
-        return await sendReply(entry)
+        return await sendReply(entry, shown: true)
     }
 
     /// App open: retry authorized replies that were not "sent" (same r_X).

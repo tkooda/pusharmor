@@ -42,4 +42,21 @@ final class FirstPairTests: XCTestCase {
         XCTAssertTrue(model.needsFirstPair)
         XCTAssertTrue(model.waitingToPair.isEmpty)
     }
+
+    /// A reply that gives up while another screen shows: the pairing error shows when the main screen appears, once.
+    func testReplyGiveUpOffTheMainScreenShowsOnTheMainScreen() throws {
+        let store = try ScreenshotSample.makeStore()
+        let p = try XCTUnwrap(store.peers().first)
+        let model = AppModel()
+        model.peers = [p]
+        model.phase = .signedOut
+        model.replyGaveUp(p.id, .result("failed"))
+        XCTAssertNil(model.toast)
+        model.phase = .main
+        let t = try XCTUnwrap(Core.pairAgainToast(.success(.result("failed")), name: model.label(p)))
+        XCTAssertEqual(model.toast, t)
+        model.toast = nil
+        model.phase = .main
+        XCTAssertNil(model.toast)
+    }
 }

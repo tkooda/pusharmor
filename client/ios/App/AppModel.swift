@@ -36,7 +36,7 @@ final class AppModel: ObservableObject {
         var pairs: Int? = nil
     }
 
-    @Published var phase: Phase = .loading
+    @Published var phase: Phase = .loading { didSet { if phase == .main { showHeldGaveUps() } } }
     @Published var me: Me?
     @Published var peers: [Peer] = []
     @Published var pairings: [String: PairingEntry] = [:]
@@ -927,10 +927,19 @@ final class AppModel: ObservableObject {
         reload()
     }
     /// Automatic reply resends gave up: the pairing error, with the failure that ended them.
-    private func replyGaveUp(_ peer: PeerId, _ r: PairSendResult) {
-        guard phase == .main, let p = peers.first(where: { $0.id == peer }),
+    /// Off the main screen it is held and shows when the main screen appears.
+    func replyGaveUp(_ peer: PeerId, _ r: PairSendResult) {
+        guard phase == .main else { heldGaveUps.append((peer, r)); return }
+        guard let p = peers.first(where: { $0.id == peer }),
               let t = Core.pairAgainToast(.success(r), name: label(p)) else { return }
         toast = t
+    }
+    /// Reply give-ups that came while another screen showed.
+    private var heldGaveUps: [(PeerId, PairSendResult)] = []
+    private func showHeldGaveUps() {
+        let held = heldGaveUps
+        heldGaveUps = []
+        for (peer, r) in held { replyGaveUp(peer, r) }
     }
     /// Reply: one run per device at a time, so a double tap sends one pair message.
     func reply(_ p: Peer) async {

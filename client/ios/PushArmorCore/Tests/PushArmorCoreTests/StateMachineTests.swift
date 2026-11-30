@@ -1470,6 +1470,58 @@ final class StateMachineTests: XCTestCase {
         w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
     }
 
+    /// Resends that give up after a "waiting" last resend (nothing went out) still show the pairing
+    /// error, with the server's wait as its second line.
+    func testUnsentAutoReplyGiveUpAfterWaitingShowsPairingError() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let gaveUp = GaveUpLog()
+        x.core.replyRetrySleep = { c.now += Int64($0) }
+        x.core.onReplyGaveUp = { gaveUp.add($0, $1) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(gaveUp.all.count, 1)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+        let until = c.now - 1
+        x.core.startReplyRetry(n.id, last: .waiting(until))              // past the mark; the last resend was "waiting"
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(gaveUp.all.count, 2)
+        XCTAssertEqual(gaveUp.all.last?.1, .rateLimited(until))
+        XCTAssertEqual(gaveUp.all.last.flatMap { Core.pairAgainToast(.success($0.1), name: "Ndev", now: c.now) },
+                       "Unable to pair with \"Ndev\".\nToo many tries. Try again in 1 second.")
+    }
+
+    /// Reply that the server answers with a wait past the new hour: the tap shows the pairing
+    /// error; the resend task, which gives up at once, does not show it a second time.
+    func testReplyTapWithWaitPastTheHourShowsPairingErrorOnce() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let gaveUp = GaveUpLog()
+        x.core.replyRetrySleep = { c.now += Int64($0) }
+        x.core.onReplyGaveUp = { gaveUp.add($0, $1) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(gaveUp.all.count, 1)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+        w.script("POST", "/v1/pair/", 429, "{\"error\":\"rate limited\"}", retryAfter: "7200")
+        let r = await x.core.tapReply(n.id)
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(r, .rateLimited(c.now + 7200))
+        XCTAssertNotNil(r.flatMap { Core.pairAgainToast(.success($0), name: "Ndev", now: c.now) })   // the tap shows it
+        XCTAssertEqual(gaveUp.all.count, 1)                                 // the resend task does not show it again
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+    }
+
     /// N committed, then X replied: plain waiting until 2 minutes pass with no answer, then the
     /// no-reply error, also after a reload. Automatic resends keep the window; Try again
     /// re-sends at once (no 60 s gate) and starts a new window.
