@@ -38,6 +38,10 @@ export default defineConfig(async () => {
     ],
     test: {
       setupFiles: ["./test/setup.ts"],
+      // Shared CI runners can pause the test runtime for several seconds, and every
+      // test running then loses that time. No test measures wall time, so a long
+      // limit only stops a stalled run from failing a test that would pass.
+      testTimeout: 30_000,
     },
   };
 });
