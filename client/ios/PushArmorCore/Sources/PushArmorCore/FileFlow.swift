@@ -153,9 +153,9 @@ extension Core {
             guard var f = try store.file(id), f.asReceived,
                   f.state == "pending" || (manual && f.state == "failed") else { return false }
             if manual {
-                f.attemptsState = FileRules.Attempts(used: 0, openAt: -1).start(have: f.have)!
+                f.attemptsState = FileRules.Attempts(used: 0, openAt: -1).start(have: f.have, nowSec: clock())!
                 f.manual = true
-            } else if let a = f.attemptsState.start(have: f.have) {
+            } else if let a = f.attemptsState.start(have: f.have, nowSec: clock()) {
                 f.attemptsState = a
             } else {
                 f.state = "failed"
@@ -187,7 +187,7 @@ extension Core {
     public func fileTaskEnded(_ id: Int64, task: String, status: Int, body: Data?, blobArrived: Bool, received: Int64 = 0,
                               resumable: Bool = false, retryHeader: Int64? = nil) throws {
         try store.fileTaskEnded(id, task: task, status: status, body: body, blobArrived: blobArrived, received: received,
-                                resumable: resumable, retryHeader: retryHeader)
+                                resumable: resumable, retryHeader: retryHeader, nowSec: clock())
     }
 
     /// App only: checks an arrived blob (HTTP status first, then size and sha256) and moves

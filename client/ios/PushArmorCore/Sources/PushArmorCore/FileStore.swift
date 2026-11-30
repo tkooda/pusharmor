@@ -26,6 +26,7 @@ public struct FileRecord: Equatable, Sendable {
     /// Automatic download attempts (FileRules.Attempts).
     public var attempts: Int = 0
     public var openAt: Int64 = -1
+    public var failFrom: Int64?
     /// The blob failed its check once and is being downloaded again.
     public var again: Bool = false
     /// The Download button started it: its later automatic tries may use mobile data too.
@@ -61,8 +62,8 @@ public struct FileRecord: Equatable, Sendable {
     }
 
     public var attemptsState: FileRules.Attempts {
-        get { FileRules.Attempts(used: attempts, openAt: openAt) }
-        set { attempts = newValue.used; openAt = newValue.openAt }
+        get { FileRules.Attempts(used: attempts, openAt: openAt, failFrom: failFrom) }
+        set { attempts = newValue.used; openAt = newValue.openAt; failFrom = newValue.failFrom }
     }
 
     /// The file message value; nil until the upload reply is in.
@@ -100,6 +101,7 @@ extension Store {
         f.error = r.text("error")
         f.attempts = Int(r.int("attempts") ?? 0)
         f.openAt = r.int("open_at") ?? -1
+        f.failFrom = r.int("fail_from")
         f.again = (r.int("again") ?? 0) != 0
         f.manual = (r.int("manual") ?? 0) != 0
         f.have = r.int("have") ?? 0
@@ -120,14 +122,15 @@ extension Store {
 
     static let fileColumns = ["dir", "history_rowid", "url", "expires", "key", "name", "size", "sha256", "state", "code",
                               "error", "attempts", "open_at", "again", "manual", "have", "task", "status", "reply_error", "retry_after",
-                              "decrypt_mark", "send_id", "tries", "recipients", "msg_id", "all_count", "created"]
+                              "decrypt_mark", "send_id", "tries", "recipients", "msg_id", "all_count", "created",
+                              "fail_from"]
 
     static func fileValues(_ f: FileRecord) -> [SQLValue] {
         [.text(f.dir.rawValue), .opt(f.historyRowid), .opt(f.url), .opt(f.expires), .text(f.key), .text(f.name), .int(f.size),
          .opt(f.sha256), .text(f.state), .opt(f.code), .opt(f.error), .int(Int64(f.attempts)), .int(f.openAt),
          .bool(f.again), .bool(f.manual), .int(f.have), .opt(f.task), .int(Int64(f.status)), .opt(f.replyError), .opt(f.retryAfter), .opt(f.decryptMark),
          .opt(f.sendId), .int(Int64(f.tries)), .text(JOut.arr(f.recipients.map { .str($0) }).text), .opt(f.msgId),
-         .int(Int64(f.allCount)), .int(f.created)]
+         .int(Int64(f.allCount)), .int(f.created), .opt(f.failFrom)]
     }
 
     /// Inserts the record; returns its id.
@@ -170,8 +173,10 @@ extension Store {
     /// `received` bytes arrived in this run and `resumable` says resume data keeps them: a run that
     /// kept bytes is not counted as an attempt, nor is one the app stopped to take it over (`notCounted`),
     /// nor the first run in a row that got 401 "clock skew" (a stale or early PA-Time: signed again).
+    /// `nowSec`: when it ended (Unix s); the first counted run that ended without the file keeps it.
     public func fileTaskEnded(_ id: Int64, task: String, status: Int, body: Data?, blobArrived: Bool, received: Int64 = 0,
-                              resumable: Bool = false, notCounted: Bool = false, retryHeader: Int64? = nil) throws {
+                              resumable: Bool = false, notCounted: Bool = false, retryHeader: Int64? = nil,
+                              nowSec: Int64 = Int64(Date().timeIntervalSince1970)) throws {
         try db.write {
             guard var f = try file(id), f.asReceived, f.state == "loading", f.task == task else { return }
             let j = body.flatMap { $0.count <= 4096 ? try? StrictJSON.parse($0) : nil }
@@ -189,9 +194,10 @@ extension Store {
             } else {
                 let kept = resumable ? max(f.openAt, 0) + max(received, 0) : 0
                 if notCounted || skewFirst {
-                    f.attemptsState = FileRules.Attempts(used: max(f.attempts - 1, 0), openAt: -1)
+                    f.attemptsState = FileRules.Attempts(used: max(f.attempts - 1, 0), openAt: -1, failFrom: f.failFrom)
                 } else {
-                    f.attemptsState = resumable && received > 0 ? f.attemptsState.stopped(have: kept) : f.attemptsState.end()
+                    f.attemptsState = resumable && received > 0 ? f.attemptsState.stopped(have: kept, nowSec: nowSec)
+                        : f.attemptsState.failed(nowSec: nowSec)
                 }
                 f.have = kept
                 f.state = "pending"

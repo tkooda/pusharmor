@@ -1,7 +1,7 @@
 import Foundation
 
 /// File transfer rules: the auto-download decision, the upload and download status table, the
-/// free-storage check and the count of automatic download attempts. Pure functions only.
+/// free-storage check and the automatic download attempts. Pure functions only.
 public enum FileRules {
     /// The largest plaintext file in bytes; the upload limit is maxFile + FileCrypto.overhead.
     public static let maxFile: Int64 = 100_000_000
@@ -10,8 +10,8 @@ public enum FileRules {
     public static let defaultPicker: Int64 = 50_000_000
     /// Bytes kept free beyond 2 x the file size before a download or a send starts.
     public static let freeMargin: Int64 = 10_000_000
-    /// Automatic download attempts per file.
-    public static let downloadTries = 5
+    /// Automatic download attempts of a file stop this long (s) after its first failed run.
+    public static let downloadRetryFor: Int64 = 3600
     /// An upload and at most 2 automatic retries of the same send.
     public static let uploadTries = 3
     /// Memory one streaming seal or open needs; the free-memory check before a decrypt asks for this much.
@@ -97,29 +97,47 @@ public enum FileRules {
         return .final(.failed, downloadFailed)
     }
 
+    /// The automatic download attempts of a file are over at `nowSec`: its first failed run
+    /// ended at `failFrom` (Unix s, nil when none) and downloadRetryFor has passed since.
+    public static func downloadGivesUp(failFrom: Int64?, nowSec: Int64) -> Bool {
+        guard let t = failFrom else { return false }
+        return nowSec - t >= downloadRetryFor
+    }
+
     /// Automatic download attempts of one file, kept across runs. used: attempts counted;
-    /// openAt: bytes stored when the current run started, -1 when no run is open. A run is
-    /// counted when it starts, so a killed process cannot lose the count; a run the system
-    /// stopped after it gained bytes is not counted.
+    /// openAt: bytes stored when the current run started, -1 when no run is open; failFrom: Unix s
+    /// when the first counted run ended without the file, nil when none. A run is counted when it
+    /// starts, so a killed process cannot lose the count; a run the system stopped after it gained
+    /// bytes is not counted.
     public struct Attempts: Equatable, Sendable {
         public var used: Int
         public var openAt: Int64
-        public init(used: Int = 0, openAt: Int64 = -1) {
+        public var failFrom: Int64?
+        public init(used: Int = 0, openAt: Int64 = -1, failFrom: Int64? = nil) {
             self.used = used
             self.openAt = openAt
+            self.failFrom = failFrom
         }
 
-        /// A run starts with `have` bytes stored. nil: the automatic attempts are used up.
-        public func start(have: Int64) -> Attempts? {
+        /// A run starts at `nowSec` with `have` bytes stored. nil: the automatic attempts are over
+        /// (downloadGivesUp).
+        public func start(have: Int64, nowSec: Int64) -> Attempts? {
+            if FileRules.downloadGivesUp(failFrom: failFrom, nowSec: nowSec) { return nil }
+            return Attempts(used: settled(have) + 1, openAt: have, failFrom: failFrom)
+        }
+
+        /// The run ended with the file: it counts.
+        public func end() -> Attempts { Attempts(used: used, openAt: -1, failFrom: failFrom) }
+
+        /// The run ended at `nowSec` without the file (a final error, or an error to retry): it counts.
+        public func failed(nowSec: Int64) -> Attempts { Attempts(used: used, openAt: -1, failFrom: failFrom ?? nowSec) }
+
+        /// The system stopped the run at `nowSec` with `have` bytes stored: it counts only when it
+        /// gained no bytes.
+        public func stopped(have: Int64, nowSec: Int64) -> Attempts {
             let u = settled(have)
-            return u >= FileRules.downloadTries ? nil : Attempts(used: u + 1, openAt: have)
+            return Attempts(used: u, openAt: -1, failFrom: u == used ? (failFrom ?? nowSec) : failFrom)
         }
-
-        /// The run ended by itself (done, a final error, or an error to retry): it counts.
-        public func end() -> Attempts { Attempts(used: used, openAt: -1) }
-
-        /// The system stopped the run with `have` bytes stored: it counts only when it gained no bytes.
-        public func stopped(have: Int64) -> Attempts { Attempts(used: settled(have), openAt: -1) }
 
         private func settled(_ have: Int64) -> Int { openAt >= 0 && have > openAt ? used - 1 : used }
     }

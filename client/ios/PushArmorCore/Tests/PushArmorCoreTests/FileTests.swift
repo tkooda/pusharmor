@@ -213,11 +213,30 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(FileRules.fileWait(2 * 86400 + 1), "3 days")
     }
 
-    func testAttemptsCapAtFive() {
-        var a = FileRules.Attempts()
-        for _ in 0 ..< 5 { a = a.start(have: 0)!.end() }
-        XCTAssertEqual(a.used, 5)
-        XCTAssertNil(a.start(have: 0))
+    /// Automatic attempts go on past five failed runs and stop 1 hour after the first one.
+    func testAttemptsGiveUpAnHourAfterFirstFailure() {
+        let t0: Int64 = 1_761_300_000
+        var a = FileRules.Attempts().start(have: 0, nowSec: t0)!.failed(nowSec: t0)
+        XCTAssertEqual(a.failFrom, t0)
+        for i in 1 ..< 10 {
+            let t = t0 + Int64(i) * 300
+            a = a.start(have: 0, nowSec: t)!.failed(nowSec: t)
+        }
+        XCTAssertEqual(a.used, 10)
+        XCTAssertEqual(a.failFrom, t0)
+        XCTAssertNotNil(a.start(have: 0, nowSec: t0 + 3599))
+        XCTAssertNil(a.start(have: 0, nowSec: t0 + 3600))
+        XCTAssertNil(a.start(have: 0, nowSec: t0 + 7200))
+        // a run that ends with the file keeps the time; no failed run means no end
+        XCTAssertEqual(a.end().failFrom, t0)
+        XCTAssertNotNil(FileRules.Attempts(used: 50).start(have: 0, nowSec: t0))
+    }
+
+    func testDownloadGivesUp() {
+        XCTAssertEqual(FileRules.downloadRetryFor, 3600)
+        XCTAssertFalse(FileRules.downloadGivesUp(failFrom: nil, nowSec: 10_000_000))
+        XCTAssertFalse(FileRules.downloadGivesUp(failFrom: 1000, nowSec: 4599))
+        XCTAssertTrue(FileRules.downloadGivesUp(failFrom: 1000, nowSec: 4600))
     }
 
     /// Background retries: the first at once, then 5 s doubling, at most 1 hour apart.
@@ -228,30 +247,34 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(BackgroundRetry.wait(10_000), 3600)
     }
 
-    /// The automatic download attempts after a failed one: at once, then 5 s, 10 s, 20 s (5 in all).
+    /// The automatic download attempts after a failed one: at once, then 5 s doubling, at most 1 hour apart.
     func testDownloadRetryWaits() {
-        XCTAssertEqual((1 ..< Int64(FileRules.downloadTries)).map { FileRules.downloadRetryWait(used: $0) }, [0, 5, 10, 20])
+        XCTAssertEqual((Int64(1) ... 13).map { FileRules.downloadRetryWait(used: $0) },
+                       [0, 5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600])
         XCTAssertEqual(FileRules.downloadRetryWait(used: 0), 0)
     }
 
     /// A system stop that gained bytes does not count; one that gained none does.
     func testSystemStopWithBytesDoesNotCount() {
         var a = FileRules.Attempts()
-        for i in 0 ..< 10 { a = a.start(have: Int64(i) * 100)!.stopped(have: Int64(i) * 100 + 50) }
+        for i in 0 ..< 10 { a = a.start(have: Int64(i) * 100, nowSec: 0)!.stopped(have: Int64(i) * 100 + 50, nowSec: Int64(i)) }
         XCTAssertEqual(a.used, 0)
-        a = a.start(have: 1000)!.stopped(have: 1000)
+        XCTAssertNil(a.failFrom)
+        a = a.start(have: 1000, nowSec: 20)!.stopped(have: 1000, nowSec: 30)
         XCTAssertEqual(a.used, 1)
+        XCTAssertEqual(a.failFrom, 30)
     }
 
     /// A killed process leaves its run open: the next start takes it back when it gained bytes, else keeps it.
     func testKilledRunSettlesAtNextStart() {
-        let open = FileRules.Attempts().start(have: 0)!.end().start(have: 10)!
+        let open = FileRules.Attempts().start(have: 0, nowSec: 0)!.end().start(have: 10, nowSec: 0)!
         XCTAssertEqual(open.used, 2)
-        XCTAssertEqual(open.start(have: 500)!.used, 2)
-        XCTAssertEqual(open.start(have: 10)!.used, 3)
-        XCTAssertEqual(FileRules.Attempts(used: 4, openAt: 10).start(have: 500)!.used, 4)
-        XCTAssertEqual(FileRules.Attempts(used: 5, openAt: 10).start(have: 500)!.used, 5)
-        XCTAssertNil(FileRules.Attempts(used: 5, openAt: 10).start(have: 10))
+        XCTAssertEqual(open.start(have: 500, nowSec: 0)!.used, 2)
+        XCTAssertEqual(open.start(have: 10, nowSec: 0)!.used, 3)
+        XCTAssertEqual(FileRules.Attempts(used: 4, openAt: 10).start(have: 500, nowSec: 0)!.used, 4)
+        XCTAssertEqual(FileRules.Attempts(used: 5, openAt: 10).start(have: 500, nowSec: 0)!.used, 5)
+        XCTAssertEqual(FileRules.Attempts(used: 5, openAt: 10).start(have: 10, nowSec: 0)!.used, 6)
+        XCTAssertNil(FileRules.Attempts(used: 5, openAt: 10, failFrom: 0).start(have: 10, nowSec: 3600))
     }
 
     func testFileURLRule() {
@@ -689,16 +712,26 @@ final class FileTests: XCTestCase {
             return try x.core.store.addFile(Core.receivedFile(ref, historyRowid: 1, now: clock.now))
         }
 
-        // five automatic attempts, then "Download failed"; the Download button still starts
+        // automatic attempts go on past five failed runs until 1 hour after the first one ended
+        // (kept in the store), then "Download failed"; the Download button still starts
         let a = try add()
-        for i in 0 ..< 5 {
+        let first = clock.now
+        for i in 0 ..< 8 {
             XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s \(i)"), "\(i)")
             try x.core.fileTaskEnded(a, task: "s \(i)", status: 502, body: nil, blobArrived: false)
             XCTAssertEqual(try x.core.fileCheck(a, dir: dir), .retry(nil))
+            XCTAssertEqual(try x.core.store.file(a)?.failFrom, first, "\(i)")
+            clock.now += 300
         }
-        XCTAssertFalse(try x.core.fileDownloadStarts(a, task: "s 5"))
+        clock.now = first + 3599
+        XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 8"))
+        try x.core.fileTaskEnded(a, task: "s 8", status: 502, body: nil, blobArrived: false)
+        XCTAssertEqual(try x.core.fileCheck(a, dir: dir), .retry(nil))
+        clock.now = first + 3600
+        XCTAssertFalse(try x.core.fileDownloadStarts(a, task: "s 9"))
         XCTAssertEqual(try x.core.store.file(a)?.error, "Download failed")
-        XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 6", manual: true))
+        XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 10", manual: true))
+        XCTAssertNil(try x.core.store.file(a)?.failFrom)
 
         // a blob that fails its check is downloaded once more, then is damaged
         let d = try add()

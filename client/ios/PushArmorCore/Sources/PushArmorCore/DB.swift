@@ -291,6 +291,8 @@ enum Schema {
         """,
         // the unused version column goes; no index or trigger uses it
         "ALTER TABLE peers DROP COLUMN version",
+        // when the first counted download run of a file ended without the file (Unix s)
+        "ALTER TABLE files ADD COLUMN fail_from INTEGER",
     ]
 
     /// Reads user_version first with no transaction; takes the write lock only when a
