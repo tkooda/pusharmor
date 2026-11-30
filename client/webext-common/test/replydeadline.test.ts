@@ -123,3 +123,36 @@ test("a Reply tap that gives up shows the error in the popup only; a background 
   assert.equal(b.p.notes.has(note), false); // no notification as well
   assert.equal((await getEntry(b.p.storageLocal, a.id))!.reply_gave_up, true);
 });
+
+test("a Reply tap that joins a running reply send that gives up shows the error once, in the popup", async () => {
+  const { w, a, b, clock } = await setup("chrome");
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  await deliver(w, b);
+  const t0 = (await getEntry(b.p.storageLocal, a.id))!.reply_fail_at!;
+  clock.t = t0 + HOUR + 1000;
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 1 });
+  const running = b.e.sendReply(a.id); // an alarm resend, no tap
+  await assert.rejects(b.e.pairReplyTap(a.id)); // the popup shows the error
+  await running;
+  assert.equal(b.p.noteLog.filter((n) => n.id === "d:" + a.id).length, 0); // no notification as well
+  assert.equal((await getEntry(b.p.storageLocal, a.id))!.reply_gave_up, true);
+});
+
+test("a Reply tap that gives up after its popup closed notifies the error once", async () => {
+  const { w, a, b, clock } = await setup("firefox");
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  await deliver(w, b);
+  const t0 = (await getEntry(b.p.storageLocal, a.id))!.reply_fail_at!;
+  clock.t = t0 + HOUR + 1000;
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 1 });
+  const asked: (number | undefined)[] = [];
+  b.p.viewOpen = async (tab) => (asked.push(tab), false); // the popup closed
+  await b.e.pairReplyTap(a.id, 7); // nothing left to show it there
+  assert.deepEqual(asked, [7]);
+  const name = await nameOf(b, a.id);
+  const notes = b.p.noteLog.filter((n) => n.id === "d:" + a.id);
+  assert.deepEqual(
+    notes.map((n) => n.body),
+    ["Unable to pair with " + name + ".\nIt has not finished turning on notifications. Open PushArmor on it."],
+  );
+});

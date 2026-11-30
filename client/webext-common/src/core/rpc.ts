@@ -252,9 +252,9 @@ export class Rpc {
       case "sendAgain":
         return e.pairSendAgain(s("id"));
       case "tryAgain":
-        return e.pairTryAgain(s("id"));
+        return e.pairTryAgain(s("id"), tab);
       case "reply":
-        return e.pairReplyTap(s("id"));
+        return e.pairReplyTap(s("id"), tab);
       case "approve":
         return e.approve(s("id"));
       case "deny":

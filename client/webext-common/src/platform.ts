@@ -31,6 +31,8 @@ export interface Platform {
   notify(id: string, title: string, body: string): void;
   clearNotification(id: string): void;
   clearAllNotifications(): Promise<void>;
+  /** Whether the view that sent a request is still open: the full tab tabId, or with no tab a popup. */
+  viewOpen?(tabId?: number): Promise<boolean>;
   /** Opens a tab; resolves to its id when known. */
   openTab(url: string, active: boolean): Promise<number | null>;
   /** Loads the extension page page.html + hash in tab tabId (Firefox sign-in returns to its tab). */

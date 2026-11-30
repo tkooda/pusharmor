@@ -79,6 +79,8 @@ export class FakePlatform implements Platform {
   async clearAllNotifications() {
     this.notes.clear();
   }
+  /** Unset: the view that tapped is open. */
+  viewOpen?: (tabId?: number) => Promise<boolean>;
   async openTab(url: string) {
     this.opened.push(url);
     return 1;

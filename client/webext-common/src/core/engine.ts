@@ -91,6 +91,13 @@ interface PairPost {
   notBefore?: number;
   err?: unknown;
 }
+
+/** One running reply send per device: the view of a tap that waits on it; notified: its error was a notification. */
+interface ReplyRun {
+  p: Promise<PairPost | null>;
+  tap?: { tab?: number };
+  notified?: boolean;
+}
 export const FETCH_WINDOW_MS = 60_000;
 export const SEND_AGAIN_MS = 60_000;
 const AUTO_OPEN_MAX = 10;
@@ -820,18 +827,24 @@ export class Engine {
   }
 
   /** X: send (or re-send) the reply of an authorized entry, same r_X. */
-  sendReply(from: string, auto = false, tap = false): Promise<PairPost | null> {
+  /** tap: a popup or full tab (tab: its tab id) waits to show the error; a tap that joins a running send counts too. */
+  sendReply(from: string, auto = false, tap = false, tab?: number): Promise<PairPost | null> {
     let run = this.replying.get(from);
     if (!run) {
-      run = this.doSendReply(from, auto, tap).finally(() => this.replying.delete(from));
-      this.replying.set(from, run);
+      const r: ReplyRun = { p: Promise.resolve(null) };
+      this.replying.set(from, r);
+      r.p = this.doSendReply(from, auto, r).finally(() => this.replying.delete(from));
+      run = r;
     }
-    return run;
+    if (!tap) return run.p;
+    const r = run;
+    r.tap = { tab };
+    return r.p.then((res) => (r.notified ? null : res)); // the notification showed the error: not again
   }
 
-  private replying = new Map<string, Promise<PairPost | null>>();
+  private replying = new Map<string, ReplyRun>();
 
-  private async doSendReply(from: string, auto = false, tap = false): Promise<PairPost | null> {
+  private async doSendReply(from: string, auto: boolean, run: ReplyRun): Promise<PairPost | null> {
     const self = await this.self();
     const e = await getEntry(this.p.storageLocal, from);
     const peer = await this.db.peer(from);
@@ -870,7 +883,7 @@ export class Engine {
         if (within && auto && n === 0) {
           // the first failure of a run: one more send at once, no timer
           await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
-          return this.doSendReply(from, false, tap);
+          return this.doSendReply(from, false, run);
         }
         // a first failure not sent by itself (a tap, an open): the first wait; the last wait is cut to the end (Chrome runs it 30 s ahead at the soonest)
         if (within) this.p.alarmAt("pair:" + from, Math.min(now(this.p) + this.retryWait(Math.max(n - 1, 0)), end));
@@ -879,8 +892,12 @@ export class Engine {
       if (upd.unsent && !upd.reply_gave_up && (!within || (res.notBefore !== undefined && res.notBefore > end))) {
         upd.reply_gave_up = true;
         const err = res.err ?? new ReasonError(sendResultText("", res.result).split("\n")[1]);
-        // a tap in the popup shows the error there (pairSent): no notification as well
-        if (!tap) this.p.notify("d:" + from, T.appName, failText("pair", err, { name: await this.halfName(from) }));
+        // a tap in an open view shows the error there (pairSent): no notification as well
+        const view = run.tap;
+        if (!view || !((await this.p.viewOpen?.(view.tab).catch(() => true)) ?? true)) {
+          run.notified = true;
+          this.p.notify("d:" + from, T.appName, failText("pair", err, { name: await this.halfName(from) }));
+        }
       }
     }
     await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
@@ -1065,7 +1082,7 @@ export class Engine {
   }
 
   /** [Try again] on a No reply row: the waiting step (N: commit, X: reply) now, no 60 s wait; a server wait is kept. */
-  async pairTryAgain(x: string): Promise<void> {
+  async pairTryAgain(x: string, tab?: number): Promise<void> {
     const self = await this.self();
     const e = await getEntry(this.p.storageLocal, x);
     const t = now(this.p);
@@ -1075,7 +1092,7 @@ export class Engine {
       throw this.heldError(e.not_before);
     }
     await this.p.storageLocal.set({ [pairKeyOf(x)]: { ...e, wait_from: t } satisfies PairEntry });
-    this.pairSent(e.role === "N" ? await this.sendStored(x, "commit", self) : await this.sendReply(x, false, true));
+    this.pairSent(e.role === "N" ? await this.sendStored(x, "commit", self) : await this.sendReply(x, false, true, tab));
   }
 
   /**
@@ -1096,13 +1113,13 @@ export class Engine {
   }
 
   /** [Reply] tap on a prompted X entry (not counted in the cap). */
-  async pairReplyTap(x: string): Promise<void> {
+  async pairReplyTap(x: string, tab?: number): Promise<void> {
     await this.lock.run(async () => {
       const e = await getEntry(this.p.storageLocal, x);
       if (!e || e.role !== "X" || e.state !== "prompted") return;
       await this.p.storageLocal.set({ [pairKeyOf(x)]: { ...e, authorized: true, unsent: true, wait_from: now(this.p) } satisfies PairEntry });
     });
-    this.pairSent(await this.sendReply(x, false, true));
+    this.pairSent(await this.sendReply(x, false, true, tab));
   }
 
   /** Approve on a peer in state shown (step 7). */
