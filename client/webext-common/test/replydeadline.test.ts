@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getEntry } from "../src/core/state.ts";
+import { peerLabel, quoted } from "../src/core/texts.ts";
 import { Clock, MockWorker, deliver, device, refresh } from "./harness.ts";
 
 const HOUR = 3_600_000;
@@ -52,4 +53,60 @@ test("a server wait that ends after the hour stops automatic reply resends; a sh
   await b.e.sendReply(a.id);
   assert.equal((await getEntry(b.p.storageLocal, a.id))!.not_before, clock.t + 200_000); // the wait is still kept
   assert.equal(b.p.alarms.has(key), false); // ends after the hour: no resend past it
+});
+
+/** The device's name as the pairing error names it. */
+async function nameOf(b: Awaited<ReturnType<typeof setup>>["b"], id: string): Promise<string> {
+  return quoted(peerLabel(await b.db.peer(id)));
+}
+
+test("the reply gives up at the end of the hour: Unable to pair, with the last error; Reply stays", async () => {
+  const { w, a, b, clock } = await setup("chrome");
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 100 });
+  await deliver(w, b);
+  const key = "pair:" + a.id;
+  const note = "d:" + a.id;
+  while (b.p.alarms.has(key)) {
+    assert.equal(b.p.notes.has(note), false); // no error while resends remain
+    clock.t = b.p.alarms.get(key)!;
+    b.p.alarms.delete(key);
+    await b.e.sendReply(a.id);
+  }
+  const name = await nameOf(b, a.id);
+  assert.equal(b.p.notes.get(note)?.body, "Unable to pair with " + name + ".\nIt has not finished turning on notifications. Open PushArmor on it.");
+  assert.deepEqual((await b.e.pairRowView(a.id))?.actions.includes("reply"), true); // still listed with Reply
+  b.p.notes.delete(note);
+  await b.e.sendReply(a.id); // a later resend (popup open, Reply) fails again: no second error
+  assert.equal(b.p.notes.has(note), false);
+});
+
+test("a server wait that ends after the hour gives up: Unable to pair, with the wait", async () => {
+  const { w, a, b, clock } = await setup("chrome");
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 200, body: { r: "failed" }, times: 2 });
+  await deliver(w, b);
+  const t0 = (await getEntry(b.p.storageLocal, a.id))!.reply_fail_at!;
+  const key = "pair:" + a.id;
+  const note = "d:" + a.id;
+  clock.t = t0 + HOUR - 100_000;
+  b.p.alarms.delete(key);
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 429, body: { error: "rate limited", retry_after: 50 }, headers: { "Retry-After": "50" }, times: 1 });
+  await b.e.sendReply(a.id);
+  assert.equal(b.p.notes.has(note), false); // ends before the hour: no error yet
+  clock.t += 50_000;
+  b.p.alarms.delete(key);
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 429, body: { error: "rate limited", retry_after: 200 }, headers: { "Retry-After": "200" }, times: 1 });
+  await b.e.sendReply(a.id);
+  const name = await nameOf(b, a.id);
+  assert.equal(b.p.notes.get(note)?.body, "Unable to pair with " + name + ".\nToo many tries. Try again in 4 minutes.");
+  assert.ok(await getEntry(b.p.storageLocal, a.id)); // still listed
+});
+
+test("a server wait of more than an hour gives up with the time to try again after", async () => {
+  const { w, a, b } = await setup("firefox");
+  w.inject.push({ match: /POST \/v1\/pair\//, status: 429, body: { error: "rate limited", retry_after: 7200 }, headers: { "Retry-After": "7200" }, times: 1 });
+  await deliver(w, b);
+  const name = await nameOf(b, a.id);
+  const body = b.p.notes.get("d:" + a.id)?.body ?? "";
+  assert.ok(body.startsWith("Unable to pair with " + name + ".\nThe relay server asked to wait. Try again after "), body);
+  assert.equal(b.p.alarms.has("pair:" + a.id), false);
 });

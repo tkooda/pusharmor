@@ -41,6 +41,7 @@ export interface PairEntry {
   last_result?: string;
   reply_tries?: number; // X: automatic resends of an unsent reply so far
   reply_fail_at?: number; // X: first failure of the unsent reply (ms); automatic resends stop an hour later
+  reply_gave_up?: boolean; // X: the automatic resends ended and the pairing error was shown
   approved?: boolean; // this device tapped Approve
   approve_body?: string; // stored POST /approve body (same bytes on re-fetch)
   approve_name?: string; // own name when approve_body was built

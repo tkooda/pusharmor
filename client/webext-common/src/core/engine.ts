@@ -854,6 +854,7 @@ export class Engine {
       if (upd.reply_tries || upd.reply_fail_at) {
         delete upd.reply_tries;
         delete upd.reply_fail_at;
+        delete upd.reply_gave_up;
         this.p.clearAlarm("pair:" + from);
       }
     } else {
@@ -873,6 +874,12 @@ export class Engine {
         }
         // a first failure not sent by itself (a tap, an open): the first wait; the last wait is cut to the end (Chrome runs it 30 s ahead at the soonest)
         if (within) this.p.alarmAt("pair:" + from, Math.min(now(this.p) + this.retryWait(Math.max(n - 1, 0)), end));
+      }
+      // the automatic resends end here (the hour is over, or a server wait ends after it): the pairing error, once
+      if (upd.unsent && !upd.reply_gave_up && (!within || (res.notBefore !== undefined && res.notBefore > end))) {
+        upd.reply_gave_up = true;
+        const err = res.err ?? new ReasonError(sendResultText("", res.result).split("\n")[1]);
+        this.p.notify("d:" + from, T.appName, failText("pair", err, { name: await this.halfName(from) }));
       }
     }
     await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
