@@ -158,6 +158,7 @@ test("autopush: no ack while deliver fails, the same version is delivered again 
   const acks = () => ws.sent.filter((f) => f.messageType === "ack").length;
   s.failDeliver.on = true;
   await ws.rx({ messageType: "notification", channelID: "chan-1", version: "v9", data, headers: {} });
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(acks(), 0);
   s.failDeliver.on = false;
   await ws.rx({ messageType: "notification", channelID: "chan-1", version: "v9", data, headers: {} });
