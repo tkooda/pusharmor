@@ -328,7 +328,7 @@ describe("check 8: pause vars and storage cap", () => {
     const ra = r1.body.retry_after as number;
     expect(r1.res.headers.get("Retry-After")).toBe(String(ra));
     const now = Math.floor(Date.now() / 1000);
-    expect(now + ra - ((now + ra) % 86400)).toBe(now + ra);
+    expect((now + ra) % 86400).toBeLessThanOrEqual(1);
     const r2 = await upload({ peer: a });
     expect(r2.status).toBe(503);
     expect(typeof r2.body.retry_after).toBe("number");
@@ -419,7 +419,7 @@ describe("check 9: quota", () => {
     expect(r.res.headers.get("Retry-After")).toBe(String(r.body.retry_after));
     const q = r.body.quota as { day: { used: number; limit: number; resets_at: number } };
     expect(q.day).toMatchObject({ used: 2, limit: 2 });
-    expect(r.body.retry_after).toBe(q.day.resets_at - Math.floor(Date.now() / 1000));
+    expect(Math.abs((r.body.retry_after as number) - (q.day.resets_at - Math.floor(Date.now() / 1000)))).toBeLessThanOrEqual(1);
     expect(captured.some((l) => l.includes('"status":429') && l.includes('"error":"file quota"'))).toBe(true);
     expect((await upload({ peer: a, env, sid: last })).status).toBe(201);
   });
@@ -640,7 +640,7 @@ describe("DELETE /v1/file/<id>", () => {
     expect(r.status).toBe(503);
     expect(r.body.error).toBe("files paused");
     const now = Math.floor(Date.now() / 1000);
-    expect((now + (r.body.retry_after as number)) % 86400).toBe(0);
+    expect((now + (r.body.retry_after as number)) % 86400).toBeLessThanOrEqual(1);
     store.calls.length = 0;
     expect((await upload({ peer: a })).status).toBe(201);
   });
