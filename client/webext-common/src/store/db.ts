@@ -64,6 +64,7 @@ export interface HistoryRow {
   count?: number; // merged consecutive events
   targets?: string[];
   mid?: string | null; // message id (inner "id"); absent on older rows
+  json?: string; // type "unknown": the decrypted message JSON, kept to re-parse after an update (absent on older rows)
   utype?: string; // type "unknown": the raw type key of a content message from a newer version
   del_req?: string[]; // a Sync deletions delete that is not done yet: the devices it was sent to
   del_ok?: string[]; // of del_req, the devices whose push the relay server accepted
@@ -161,6 +162,7 @@ export const ACCOUNTS = "accounts";
 export const SLOT_LOCAL = "slot_local";
 /** meta key of the device: a message of a newer format version arrived; the popup shows a toast once and clears it. */
 export const NEWER_SEEN = "newer_seen";
+export const LAST_RUN_VERSION = "last_run_version";
 const ARCHIVE_PREFIX = "pusharmor-acct-";
 /** meta keys of the device (clock offset, Firefox push setup), not of an account. */
 const DEVICE_META = new Set([ACCOUNTS, SLOT_LOCAL, "offset_s", "fallback_push", "receive_mode", "setup_opened", "autopush", NEWER_SEEN]);

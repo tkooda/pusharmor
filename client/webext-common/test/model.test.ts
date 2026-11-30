@@ -101,14 +101,14 @@ test("inner JSON v1 parse: v, show, and an unknown type", () => {
   assert.deepEqual(p('{"v":1,"n":1,"text":"a"}'), { n: 1, v: 1, content: { type: "text", value: "a" } });
   for (const v of ["0", "-1", "1.5", '"1"', "true", "null", "01"]) assert.equal(p('{"v":' + v + ',"n":1,"text":"a"}'), null, v);
   // an unknown type: a row only with show exactly true
-  assert.deepEqual(p('{"n":1,"id":"m1","show":true,"future":"x"}'), { n: 1, v: 1, content: { type: "unknown", key: "future", id: "m1" } });
-  assert.deepEqual(p('{"n":1,"id":"m 1","show":true,"future":"x"}'), { n: 1, v: 1, content: { type: "unknown", key: "future", id: null } });
+  assert.deepEqual(p('{"n":1,"id":"m1","show":true,"future":"x"}'), { n: 1, v: 1, content: { type: "unknown", key: "future", id: "m1", json: '{"n":1,"id":"m1","show":true,"future":"x"}' } });
+  assert.deepEqual(p('{"n":1,"id":"m 1","show":true,"future":"x"}'), { n: 1, v: 1, content: { type: "unknown", key: "future", id: null, json: '{"n":1,"id":"m 1","show":true,"future":"x"}' } });
   for (const sh of ["1", '"true"', "false"]) assert.deepEqual(p('{"n":1,"id":"m1","show":' + sh + ',"future":"x"}'), { n: 1, v: 1, content: null });
   assert.deepEqual(p('{"n":1,"id":"m1","future":"x"}'), { n: 1, v: 1, content: null });
   // a control with an id and show is still that control
   assert.deepEqual(p('{"n":1,"id":"m1","show":true,"logout":1}'), { n: 1, v: 1, content: { type: "logout" } });
   // a newer version: a row with show whatever the type key, else ignored
-  assert.deepEqual(p('{"v":2,"n":1,"id":"m1","show":true,"text":"a"}'), { n: 1, v: 2, content: { type: "unknown", key: "text", id: "m1" } });
+  assert.deepEqual(p('{"v":2,"n":1,"id":"m1","show":true,"text":"a"}'), { n: 1, v: 2, content: { type: "unknown", key: "text", id: "m1", json: '{"v":2,"n":1,"id":"m1","show":true,"text":"a"}' } });
   assert.deepEqual(p('{"v":2,"n":1,"id":"m1","logout":1}'), { n: 1, v: 2, content: null });
   assert.equal(p('{"v":2,"n":0,"show":true,"text":"a"}'), null);
 });

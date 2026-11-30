@@ -35,7 +35,7 @@ export type Content =
   | { type: "logout" }
   | { type: "login" }
   | { type: "del"; ids: string[] }
-  | { type: "unknown"; key: string; id: string | null }; // a content message of a type or format version this client does not know
+  | { type: "unknown"; key: string; id: string | null; json: string }; // a content message of a type or format version this client does not know
 
 /** A file message: url and expires from the upload reply, the 43-char b64url file key, the name, the plaintext size, and the sha256 of the blob. */
 export interface FileValue {
@@ -284,7 +284,7 @@ export function parseInnerJson(bytes: Uint8Array): ParsedJson | null {
     // an unknown type, or any message of a newer version: a History row only with "show"
     if (v.show !== true) return { n, v: ver, content: null };
     const key = Object.keys(v).find((k) => k !== "v" && k !== "n" && k !== "id" && k !== "show") ?? "";
-    return { n, v: ver, content: { type: "unknown", key, id: isMsgId(v.id) ? v.id : null } };
+    return { n, v: ver, content: { type: "unknown", key, id: isMsgId(v.id) ? v.id : null, json: text } };
   }
   const val = v[t];
   switch (t) {

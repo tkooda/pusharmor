@@ -3,6 +3,7 @@
 // start and commits before it returns, so a stopped service worker loses
 // nothing.
 import { type ApiReply, Api, ApiError, SERVER_RETRY_DELAYS_MS, UPDATE_REQUIRED } from "../api/client.ts";
+import { DOWNLOAD_TRIES } from "../api/file.ts";
 import { ReasonError, RestartError, failText, reasonOf } from "./failtext.ts";
 import { b64urlDecode, b64urlEncode, b64urlTryDecode } from "../crypto/b64url.ts";
 import { equal, randomBytes } from "../crypto/bytes.ts";
@@ -42,6 +43,7 @@ import {
   openNameEntry,
   openPair,
   pairAcceptable,
+  parseInnerJson,
   sealNameEntry,
   verifyNameEntry,
 } from "../model/message.ts";
@@ -52,7 +54,7 @@ import { DEFAULT_STORAGE, receivedName } from "../model/filerow.ts";
 import { DEFAULT_PICKER } from "../model/filerules.ts";
 import { receiveDecide } from "../model/receive.ts";
 import { type Platform, PushNotStarted, PushRefused } from "../platform.ts";
-import { type HistoryRow, type PeerRow, type Platform4, type SelfKeys, ACCOUNTS, Db, NEWER_SEEN, SLOT_LOCAL, newPeerRow } from "../store/db.ts";
+import { type HistoryRow, type PeerRow, type Platform4, type SelfKeys, ACCOUNTS, Db, LAST_RUN_VERSION, NEWER_SEEN, SLOT_LOCAL, newPeerRow } from "../store/db.ts";
 import {
   ALLOW_SET,
   Lock,
@@ -449,7 +451,7 @@ export class Engine {
     if (src === "fetched" && !(c.type === "remove" && c.id === onlyRemove)) return;
     const peer = (await this.db.peer(r.from))!;
     const pidB64 = b64urlEncode(r.pin.pairing_id);
-    const row = c.type === "url" || c.type === "text" || c.type === "tel" ? this.inboundRow(peer, c.type, c.value, r.n, pidB64, c.id ?? null) : c.type === "unknown" ? this.unknownRow(peer, c.key, r.n, pidB64, c.id) : c.type === "file" ? this.fileRow(peer, c.value, r.n, pidB64, c.id ?? null) : null;
+    const row = c.type === "url" || c.type === "text" || c.type === "tel" ? this.inboundRow(peer, c.type, c.value, r.n, pidB64, c.id ?? null) : c.type === "unknown" ? this.unknownRow(peer, c.key, r.n, pidB64, c.id, c.json) : c.type === "file" ? this.fileRow(peer, c.value, r.n, pidB64, c.id ?? null) : null;
     // approve: the peer-row change commits with the replay record
     const peerFn = c.type === "approve" ? approveRow(r.n, r.name, r.pin.pairing_id) : undefined;
     const rec = await this.db.acceptN(r.from, pidB64, r.n, row, (s) => replayCheck(s, r.n), (s) => replayRecord(s, r.n), true, peerFn);
@@ -462,7 +464,7 @@ export class Engine {
     await this.act(c, r.n, cur, r.name, rec.rowId, src, self, rec.peer);
   }
 
-  private inboundRow(peer: PeerRow, type: "url" | "text" | "tel", value: string, n: number, pidB64: string, mid: string | null): HistoryRow {
+  private inboundRow(peer: Pick<PeerRow, "id" | "name">, type: "url" | "text" | "tel", value: string, n: number, pidB64: string, mid: string | null, received = now(this.p)): HistoryRow {
     let t: HistoryRow["type"] = type;
     let content = value;
     if (type === "url") {
@@ -478,15 +480,14 @@ export class Engine {
       content,
       n,
       pairing_id: pidB64,
-      received: now(this.p),
+      received,
       read: false,
       mid,
     } as HistoryRow;
   }
 
   /** A received file: an unread row named by the name rule (receive time for a fallback name); the bytes come later. */
-  private fileRow(peer: PeerRow, f: FileValue, n: number, pidB64: string, mid: string | null): HistoryRow {
-    const t = now(this.p);
+  private fileRow(peer: Pick<PeerRow, "id" | "name">, f: FileValue, n: number, pidB64: string, mid: string | null, t = now(this.p)): HistoryRow {
     const name = receivedName(f.name, t);
     return {
       dir: "in",
@@ -505,13 +506,14 @@ export class Engine {
   }
 
   /** An unknown content type: an unread row with no content and no notification. */
-  private unknownRow(peer: PeerRow, key: string, n: number, pidB64: string, mid: string | null): HistoryRow {
+  private unknownRow(peer: PeerRow, key: string, n: number, pidB64: string, mid: string | null, json: string): HistoryRow {
     return {
       dir: "in",
       peer: peer.id,
       peer_name: peer.name,
       type: "unknown",
       utype: key,
+      json,
       content: "",
       n,
       pairing_id: pidB64,
@@ -2612,8 +2614,34 @@ export class Engine {
     return null;
   }
 
+  /**
+   * Once per version change: an unknown row that kept its JSON and is now understood becomes the row a normal
+   * receive stores (same place, time, peer, n, and read state), with no notification, open, download, sync, or badge change.
+   */
+  private async reparseUnknown(): Promise<void> {
+    if ((await this.db.meta<string>(LAST_RUN_VERSION)) === this.p.appVersion) return;
+    for (const r of await this.db.history()) {
+      if (r.type !== "unknown" || r.json === undefined || r.n === null || r.pairing_id === null) continue;
+      const j = parseInnerJson(new TextEncoder().encode(r.json));
+      const c = j?.content;
+      const who = { id: r.peer ?? "", name: r.peer_name ?? null };
+      const row =
+        c && (c.type === "url" || c.type === "text" || c.type === "tel")
+          ? this.inboundRow(who, c.type, c.value, r.n, r.pairing_id, r.mid ?? null, r.received)
+          : c?.type === "file"
+            ? this.fileRow(who, c.value, r.n, r.pairing_id, r.mid ?? null, r.received)
+            : null;
+      if (!row) continue;
+      // a file row starts no download now or later by itself (no automatic tries left); its Download button still works
+      if (row.type === "file") row.fs = { tries: DOWNLOAD_TRIES };
+      await this.db.put("history", { ...row, id: r.id, peer: r.peer, read: r.read });
+    }
+    await this.db.setMeta(LAST_RUN_VERSION, this.p.appVersion);
+  }
+
   async start(): Promise<void> {
     await this.files?.startup().catch(() => undefined);
+    await this.reparseUnknown().catch(() => undefined);
     await this.applySlotLocal();
     if (await this.keysLost()) {
       await this.db.setMeta("banner", T.keysLost);
