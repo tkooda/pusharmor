@@ -2634,7 +2634,8 @@ export class Engine {
       if (!row) continue;
       // a file row starts no download now or later by itself (no automatic tries left); its Download button still works
       if (row.type === "file") row.fs = { tries: DOWNLOAD_TRIES };
-      await this.db.put("history", { ...row, id: r.id, peer: r.peer, read: r.read });
+      // replaced only if still the same unknown row: a delete or mark-read since the read above is kept
+      await this.db.updateHistory(r.id!, (cur) => (cur?.type === "unknown" && cur.json === r.json ? { ...row, id: cur.id, peer: cur.peer, read: cur.read } : null));
     }
     await this.db.setMeta(LAST_RUN_VERSION, this.p.appVersion);
   }

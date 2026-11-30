@@ -554,6 +554,27 @@ export class Db {
     return a.result as number;
   }
 
+  /** Read-modify-write of one History row in ONE readwrite transaction (as updatePeer); fn must be synchronous. */
+  async updateHistory(id: number, fn: (cur: HistoryRow | undefined) => HistoryRow | null): Promise<HistoryRow | null> {
+    return this.tx(["history"], (tx) =>
+      new Promise<HistoryRow | null>((res, rej) => {
+        const s = tx.objectStore("history");
+        const g = s.get(id);
+        g.onsuccess = () => {
+          let row: HistoryRow | null;
+          try {
+            row = fn(g.result as HistoryRow | undefined);
+          } catch (e) {
+            return rej(e);
+          }
+          if (row) s.put(row);
+          res(row);
+        };
+        g.onerror = () => rej(g.error);
+      }),
+    );
+  }
+
   async history(): Promise<HistoryRow[]> {
     const rows = await this.all<HistoryRow>("history");
     return rows.sort((a, b) => b.received - a.received || (b.id ?? 0) - (a.id ?? 0));

@@ -107,3 +107,32 @@ test("a re-parsed file row is the normal file row and starts no automatic downlo
   assert.equal(r.received, old.received);
   assert.deepEqual(r.fs, { tries: DOWNLOAD_TRIES }); // no automatic download now or on a later catch-up
 });
+
+test("a delete or mark-read during the re-parse is kept", async () => {
+  const { a, b } = await setup();
+  await b.e.receive(await mkMsg(a, b, '{"n":5,"id":"u1","show":true,"future":"x"}'), "push");
+  await b.e.receive(await mkMsg(a, b, '{"n":6,"id":"u2","show":true,"future":"y"}'), "push");
+  const u1 = await row(b, "u1");
+  const u2 = await row(b, "u2");
+  await b.db.put("history", { ...u1, json: '{"n":5,"id":"u1","show":true,"text":"gone"}' });
+  await b.db.put("history", { ...u2, json: '{"n":6,"id":"u2","show":true,"text":"seen"}' });
+  // a Sync delete of u1 and a mark-read of u2 land after the re-parse read the rows
+  const history = b.db.history.bind(b.db);
+  let once = true;
+  b.db.history = async () => {
+    const rows = await history();
+    if (once) {
+      once = false;
+      await b.db.deleteHistoryWhere((r) => r.mid === "u1");
+      await b.db.put("history", { ...(await row(b, "u2")), read: true });
+    }
+    return rows;
+  };
+  b.p.appVersion = "9.9.9";
+  await b.e.start();
+  b.db.history = history;
+  assert.equal(await row(b, "u1"), undefined);
+  const n2 = await row(b, "u2");
+  assert.equal(n2.type, "text");
+  assert.equal(n2.read, true);
+});
