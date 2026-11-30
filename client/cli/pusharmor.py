@@ -2281,15 +2281,16 @@ class Ctx:
                 self.last_fetch = time.time()
                 self.fetch_fails += 1
                 if self.mode == "listen":  # first retry at once, then listen_wait; a Retry-After hold overrides
-                    self.fetch_gap = self.api.hold_left("/v1/peers") or listen_wait(self.fetch_fails)
+                    hold = self.api.hold_left("/v1/peers")
+                    self.fetch_gap = hold or listen_wait(self.fetch_fails)
                 else:
                     self.fetch_gap = min(self.fetch_gap * 2, 3600) if self.fetch_failing else FETCH_GAP_S
                 self.fetch_failing = True
                 if self.mode != "listen":
                     log("warning", "Could not refresh the device list: %s" % _why(e))
                 elif self.fetch_gap:  # the immediate first retry is not announced
-                    log("warning", "Could not refresh the device list. Check your internet connection. "
-                        "Trying again in %s." % wait_text(self.fetch_gap))
+                    log("warning", "Could not refresh the device list. %s Trying again in %s."
+                        % ("Too many tries." if hold else "Check your internet connection.", wait_text(self.fetch_gap)))
 
 
 def _ids(xs):

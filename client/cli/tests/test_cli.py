@@ -4318,6 +4318,19 @@ def test_refresh_soon_in_listen_says_nothing_on_the_first_retry(net, tmp_path, m
         "warning: Could not refresh the device list. Check your internet connection. Trying again in 20 seconds.")
 
 
+def test_refresh_soon_in_listen_says_too_many_tries_on_a_retry_after_hint(net, tmp_path, monkeypatch, capsys):
+    login(monkeypatch, tmp_path)
+    net.hooks[("GET", "peers")] = lambda *x: net.reply(429, {}, {"retry-after": "60"})
+    monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    cx = pa.Ctx(str(tmp_path))
+    cx.setup()
+    cx.mode = "listen"
+    capsys.readouterr()
+    cx.refresh_soon()
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "warning: Could not refresh the device list. Too many tries. Trying again in 60 seconds.")
+
+
 def test_listen_registration_says_unreachable_in_one_sentence(net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
     waits, n = [], []
