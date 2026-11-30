@@ -2454,7 +2454,7 @@ def test_not_logged_in_is_one_line(tmp_path, capsys):
     ("failed", 'Unable to send to "%s". It has not finished turning on notifications. Open PushArmor on it.'),
     ("other", 'Unable to send to "%s". It has not finished turning on notifications. Open PushArmor on it.'),
 ])
-def test_send_per_device_error_is_one_line(word, line, net, tmp_path, monkeypatch, capsys):
+def test_send_per_device_error_is_two_lines(word, line, net, tmp_path, monkeypatch, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     ida, idb = pair_two(monkeypatch, net, a, b)
     name = pa.peer_label(state(a)["peers"][idb])
@@ -4322,6 +4322,7 @@ def test_refresh_soon_in_listen_says_too_many_tries_on_a_retry_after_hint(net, t
     login(monkeypatch, tmp_path)
     net.hooks[("GET", "peers")] = lambda *x: net.reply(429, {}, {"retry-after": "60"})
     monkeypatch.setattr(pa.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pa.time, "time", lambda: 1_700_000_000.0)  # frozen: a second boundary cannot turn 60 into 59
     cx = pa.Ctx(str(tmp_path))
     cx.setup()
     cx.mode = "listen"
