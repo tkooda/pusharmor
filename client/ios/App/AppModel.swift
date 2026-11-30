@@ -962,15 +962,24 @@ final class AppModel: ObservableObject {
     }
     /// Reply give-ups and errors that came while another screen showed, in the order they came.
     private var held: [Held] = []
+    /// Counted up at each session end: a request's error from an ended session is dropped.
+    private(set) var session = 0
     /// The session ended: its held errors go, and its reply resends stop with no give-up shown.
     private func endSession() {
         held = []
+        session += 1
         core?.stopReplyRetries()
     }
     /// An error for the main screen: off it, it is held and shows when the main screen appears.
     func showOnMain(_ t: String) {
         guard phase == .main else { held.append(.text(t)); return }
         toast = t
+    }
+    /// The error of a request that started in session `s`: dropped when that session ended
+    /// before it failed, so it does not show after the next log in.
+    func showOnMain(_ t: String, from s: Int) {
+        guard s == session else { return }
+        showOnMain(t)
     }
     /// On the main screen with no banner showing, the next held error shows; the others
     /// show in turn, each when the banner before it goes.
@@ -1010,10 +1019,11 @@ final class AppModel: ObservableObject {
     }
     func remove(_ p: Peer) async {
         guard let core = core else { return }
+        let s = session
         await once("remove:" + p.id.text) {
             let out = try? await core.removePeer(p.id)
             reload()
-            if let t = Core.failText(out, .remove(label(p))) { showOnMain(t) }
+            if let t = Core.failText(out, .remove(label(p))) { showOnMain(t, from: s) }
         }
     }
     func localDelete(_ p: Peer) async { await core?.localDelete(p.id); reload() }
@@ -1028,27 +1038,30 @@ final class AppModel: ObservableObject {
 
     func approve(_ p: Peer) async -> ApproveOutcome? {
         var r: ApproveOutcome?
+        let s = session
         await once("approve:" + p.id.text) {
             r = await core?.approve(p.id)
             // the app removes the reply notice once N shows the fingerprint
             reload()
-            if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t) }
+            if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t, from: s) }
         }
         return r
     }
 
     func approveSendAgain(_ p: Peer) async {
         guard let core = core else { return }
+        let s = session
         let r = await core.postApprove(p.id, fresh: false)
         reload()
-        if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t) }
+        if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t, from: s) }
     }
 
     func deny(_ p: Peer) async {
+        let s = session
         await once("deny:" + p.id.text) {
             let r = await core?.deny(p.id)
             reload()
-            if let t = Core.failText(r, .reject(label(p))) { showOnMain(t) }
+            if let t = Core.failText(r, .reject(label(p))) { showOnMain(t, from: s) }
         }
     }
 

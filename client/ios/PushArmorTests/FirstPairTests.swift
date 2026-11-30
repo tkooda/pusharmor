@@ -142,4 +142,33 @@ final class FirstPairTests: XCTestCase {
             XCTAssertNil(model.toast)
         }
     }
+
+    /// A Reject, Codes match, or Remove request in flight across a log out: its failure comes in
+    /// a later session and is dropped, so it does not show after the next log in.
+    func testRequestErrorOfAnEndedSessionIsDropped() throws {
+        let t = ErrorCopy.text(.remove("Laptop"), .unreachable)
+        for end in [AppModel.Phase.signedOut, .removed] {
+            let model = AppModel()
+            model.phase = .nameDevice
+            let s = model.session                                           // the request starts
+            model.phase = end                                               // the session ends while it runs
+            model.phase = .main                                             // the next log in
+            model.showOnMain(t, from: s)                                    // then it fails
+            XCTAssertNil(model.toast)
+            model.phase = .nameDevice
+            model.phase = .main
+            XCTAssertNil(model.toast)
+        }
+        // a failure in the session it started in still shows
+        let model = AppModel()
+        model.phase = .main
+        model.showOnMain(t, from: model.session)
+        XCTAssertEqual(model.toast, t)
+        // each of these requests passes the session it started in
+        let app = try source("App/AppModel.swift")
+        for k in [".remove(label(p))) { showOnMain(t, from: s) }", ".reject(label(p))) { showOnMain(t, from: s) }"] {
+            XCTAssertTrue(app.contains(k), k)
+        }
+        XCTAssertEqual(app.components(separatedBy: ".confirm(label(p))) { showOnMain(t, from: s) }").count, 3)
+    }
 }
