@@ -213,7 +213,8 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(FileRules.fileWait(2 * 86400 + 1), "3 days")
     }
 
-    /// Automatic attempts go on past five failed runs and stop 1 hour after the first one.
+    /// Automatic attempts go on past five failed runs; a run still starts at or past 1 hour after
+    /// the first one (its failure gives up: Store.fileTaskEnded), but a killed run does not.
     func testAttemptsGiveUpAnHourAfterFirstFailure() {
         let t0: Int64 = 1_761_300_000
         var a = FileRules.Attempts().start(have: 0, nowSec: t0)!.failed(nowSec: t0)
@@ -225,8 +226,12 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(a.used, 10)
         XCTAssertEqual(a.failFrom, t0)
         XCTAssertNotNil(a.start(have: 0, nowSec: t0 + 3599))
-        XCTAssertNil(a.start(have: 0, nowSec: t0 + 3600))
-        XCTAssertNil(a.start(have: 0, nowSec: t0 + 7200))
+        XCTAssertNotNil(a.start(have: 0, nowSec: t0 + 3600))
+        XCTAssertNotNil(a.start(have: 0, nowSec: t0 + 7200))
+        // a run killed with no bytes gained is a failure at its next start
+        let killed = a.start(have: 0, nowSec: t0 + 3500)!
+        XCTAssertNotNil(killed.start(have: 0, nowSec: t0 + 3599))
+        XCTAssertNil(killed.start(have: 0, nowSec: t0 + 3600))
         // a run that ends with the file keeps the time; no failed run means no end
         XCTAssertEqual(a.end().failFrom, t0)
         XCTAssertNotNil(FileRules.Attempts(used: 50).start(have: 0, nowSec: t0))
@@ -265,6 +270,37 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(a.failFrom, 30)
     }
 
+    /// A system stop that kept 1 MB or more starts the waits over and keeps the first failure time;
+    /// one that kept less leaves the count as it was.
+    func testSystemStopWithAMegabyteResetsWaits() {
+        let mb = FileRules.downloadResetBytes
+        XCTAssertEqual(mb, 1_048_576)
+        var a = FileRules.Attempts()
+        for i in 0 ..< 4 { a = a.start(have: 0, nowSec: Int64(i))!.failed(nowSec: Int64(i)) }
+        XCTAssertEqual(a.used, 4)
+        XCTAssertEqual(a.failFrom, 0)
+        a = a.start(have: 0, nowSec: 10)!.stopped(have: mb - 1, nowSec: 11)
+        XCTAssertEqual(a.used, 4)
+        a = a.start(have: mb - 1, nowSec: 12)!.stopped(have: 2 * mb - 1, nowSec: 13)
+        XCTAssertEqual(a.used, 0)
+        XCTAssertEqual(a.failFrom, 0)
+    }
+
+    /// After a run that kept new bytes the next attempt waits 1 s; no wait ends past 1 hour after
+    /// the first failure, so the last attempt runs at that mark.
+    func testDownloadNextWait() {
+        XCTAssertEqual(FileRules.downloadResumeWait, 1)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 1, progressed: true, failFrom: nil, nowSec: 0), 1)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 5, progressed: true, failFrom: 0, nowSec: 100), 1)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 5, progressed: false, failFrom: nil, nowSec: 100), 40)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 5, progressed: false, failFrom: 1000, nowSec: 1100), 40)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 11, progressed: false, failFrom: 1000, nowSec: 3000), 1600)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 2, progressed: false, failFrom: 1000, nowSec: 4598), 2)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 1, progressed: false, failFrom: 1000, nowSec: 4598), 0)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 2, progressed: true, failFrom: 1000, nowSec: 4600), 0)
+        XCTAssertEqual(FileRules.downloadNextWait(used: 2, progressed: false, failFrom: 1000, nowSec: 5000), 0)
+    }
+
     /// A killed process leaves its run open: the next start takes it back when it gained bytes, else keeps it.
     func testKilledRunSettlesAtNextStart() {
         let open = FileRules.Attempts().start(have: 0, nowSec: 0)!.end().start(have: 10, nowSec: 0)!
@@ -275,6 +311,9 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(FileRules.Attempts(used: 5, openAt: 10).start(have: 500, nowSec: 0)!.used, 5)
         XCTAssertEqual(FileRules.Attempts(used: 5, openAt: 10).start(have: 10, nowSec: 0)!.used, 6)
         XCTAssertNil(FileRules.Attempts(used: 5, openAt: 10, failFrom: 0).start(have: 10, nowSec: 3600))
+        XCTAssertNotNil(FileRules.Attempts(used: 5, openAt: 10, failFrom: 0).start(have: 500, nowSec: 3600))
+        XCTAssertNotNil(FileRules.Attempts(used: 5, openAt: -1, failFrom: 0).start(have: 10, nowSec: 3600))
+        XCTAssertNotNil(FileRules.Attempts(used: 5, openAt: 10).start(have: 10, nowSec: 3600))
     }
 
     func testFileURLRule() {
@@ -712,8 +751,9 @@ final class FileTests: XCTestCase {
             return try x.core.store.addFile(Core.receivedFile(ref, historyRowid: 1, now: clock.now))
         }
 
-        // automatic attempts go on past five failed runs until 1 hour after the first one ended
-        // (kept in the store), then "Download failed"; the Download button still starts
+        // automatic attempts go on past five failed runs; the try at 1 hour after the first one
+        // ended (kept in the store) still runs, and its failure is "Download failed"; the
+        // Download button still starts
         let a = try add()
         let first = clock.now
         for i in 0 ..< 8 {
@@ -728,8 +768,11 @@ final class FileTests: XCTestCase {
         try x.core.fileTaskEnded(a, task: "s 8", status: 502, body: nil, blobArrived: false)
         XCTAssertEqual(try x.core.fileCheck(a, dir: dir), .retry(nil))
         clock.now = first + 3600
-        XCTAssertFalse(try x.core.fileDownloadStarts(a, task: "s 9"))
+        XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 9"))
+        try x.core.fileTaskEnded(a, task: "s 9", status: 502, body: nil, blobArrived: false)
+        XCTAssertEqual(try x.core.store.file(a)?.state, "failed")
         XCTAssertEqual(try x.core.store.file(a)?.error, "Download failed")
+        XCTAssertFalse(try x.core.fileDownloadStarts(a, task: "s 9b"))
         XCTAssertTrue(try x.core.fileDownloadStarts(a, task: "s 10", manual: true))
         XCTAssertNil(try x.core.store.file(a)?.failFrom)
 
@@ -893,6 +936,89 @@ final class FileTests: XCTestCase {
         f = try XCTUnwrap(try x.core.store.file(id))
         XCTAssertEqual(f.attempts, used)
         XCTAssertEqual(f.state, "pending")
+    }
+
+    /// A run that keeps 1 MB or more starts the waits over; one that keeps less does not. The first
+    /// failure time stays, so the automatic attempts still stop 1 hour after it.
+    func testDownloadProgressResetKeepsFailureClock() throws {
+        let w = FakeWorker(), clock = TestClock()
+        let x = try Device(worker: w, clock: clock, name: "Xdev")
+        let mb = FileRules.downloadResetBytes
+        let ref = FileRef(url: Self.ref.url, expires: 4_000_000_000, key: Self.ref.key, name: "a.bin", size: 3_000_000,
+                          sha256: Self.ref.sha256)
+        let id = try x.core.store.addFile(Core.receivedFile(ref, historyRowid: 1, now: clock.now))
+        let first = clock.now
+        for i in 0 ..< 3 {
+            XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "t \(i)"), "\(i)")
+            try x.core.fileTaskEnded(id, task: "t \(i)", status: 0, body: nil, blobArrived: false)
+            clock.now += 10
+        }
+        XCTAssertEqual(try x.core.store.file(id)?.attempts, 3)
+        XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "t 3"))
+        try x.core.fileTaskEnded(id, task: "t 3", status: 0, body: nil, blobArrived: false, received: mb - 1, resumable: true)
+        var f = try XCTUnwrap(try x.core.store.file(id))
+        XCTAssertEqual(f.attempts, 3)
+        XCTAssertEqual(f.have, mb - 1)
+        clock.now += 10
+        XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "t 4"))
+        try x.core.fileTaskEnded(id, task: "t 4", status: 0, body: nil, blobArrived: false, received: mb, resumable: true)
+        f = try XCTUnwrap(try x.core.store.file(id))
+        XCTAssertEqual(f.attempts, 0)
+        XCTAssertEqual(f.have, 2 * mb - 1)
+        XCTAssertEqual(f.failFrom, first)
+        clock.now = first + 3600
+        XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "t 5"))
+        try x.core.fileTaskEnded(id, task: "t 5", status: 0, body: nil, blobArrived: false)
+        f = try XCTUnwrap(try x.core.store.file(id))
+        XCTAssertEqual(f.state, "failed")
+        XCTAssertEqual(f.error, "Download failed")
+        XCTAssertFalse(try x.core.fileDownloadStarts(id, task: "t 6"))
+    }
+
+    /// The last automatic try runs at 1 hour after the first failure and its failure gives up;
+    /// a failure just before that mark waits for one more try, and a final reply at the mark
+    /// keeps its own text.
+    func testLastDownloadTryRunsAtTheMark() throws {
+        let w = FakeWorker(), clock = TestClock()
+        let x = try Device(worker: w, clock: clock, name: "Xdev")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("files-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ref = FileRef(url: Self.ref.url, expires: 4_000_000_000, key: Self.ref.key, name: "a.bin", size: 1000,
+                          sha256: Self.ref.sha256)
+        func add() throws -> Int64 { try x.core.store.addFile(Core.receivedFile(ref, historyRowid: 1, now: clock.now)) }
+
+        let id = try add(), d = try add()
+        let first = clock.now
+        for f in [id, d] {
+            XCTAssertTrue(try x.core.fileDownloadStarts(f, task: "a \(f)"))
+            try x.core.fileTaskEnded(f, task: "a \(f)", status: 503, body: nil, blobArrived: false)
+            XCTAssertEqual(try x.core.store.file(f)?.failFrom, first)
+        }
+        // just before the mark: the failure waits for the try at the mark
+        clock.now = first + 3599
+        XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "b"))
+        try x.core.fileTaskEnded(id, task: "b", status: 0, body: nil, blobArrived: false)
+        let p = try XCTUnwrap(try x.core.store.file(id))
+        XCTAssertEqual(p.state, "pending")
+        XCTAssertEqual(FileRules.downloadNextWait(used: Int64(p.attempts), progressed: false, failFrom: p.failFrom,
+                                                  nowSec: clock.now), 1)
+        // at the mark: the try starts, and its failure is the last one
+        clock.now = first + 3600
+        XCTAssertTrue(try x.core.fileDownloadStarts(id, task: "c"))
+        try x.core.fileTaskEnded(id, task: "c", status: 0, body: nil, blobArrived: false)
+        let g = try XCTUnwrap(try x.core.store.file(id))
+        XCTAssertEqual(g.state, "failed")
+        XCTAssertEqual(g.code, FileRules.FinalCode.failed.rawValue)
+        XCTAssertEqual(g.error, "Download failed")
+        XCTAssertNil(g.task)
+        XCTAssertNil(try x.core.fileCheck(id, dir: dir))
+        XCTAssertFalse(try x.core.fileDownloadStarts(id, task: "d"))
+        XCTAssertEqual(try x.core.fileCatchUp(network: .wifi, lowData: false, free: nil).map { $0.id }.filter { $0 == id }, [])
+        // a 404 at the mark is still "Deleted"
+        XCTAssertTrue(try x.core.fileDownloadStarts(d, task: "e"))
+        try x.core.fileTaskEnded(d, task: "e", status: 404, body: nil, blobArrived: false)
+        XCTAssertEqual(try x.core.fileCheck(d, dir: dir), .final(.deleted, "Deleted"))
     }
 
     func testPruneKeepsHeldCompletions() throws {

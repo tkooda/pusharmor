@@ -174,6 +174,8 @@ extension Store {
     /// kept bytes is not counted as an attempt, nor is one the app stopped to take it over (`notCounted`),
     /// nor the first run in a row that got 401 "clock skew" (a stale or early PA-Time: signed again).
     /// `nowSec`: when it ended (Unix s); the first counted run that ended without the file keeps it.
+    /// A counted failure to retry at or past downloadRetryFor after that first one is the last
+    /// automatic try: the file shows "Download failed".
     public func fileTaskEnded(_ id: Int64, task: String, status: Int, body: Data?, blobArrived: Bool, received: Int64 = 0,
                               resumable: Bool = false, notCounted: Bool = false, retryHeader: Int64? = nil,
                               nowSec: Int64 = Int64(Date().timeIntervalSince1970)) throws {
@@ -201,6 +203,14 @@ extension Store {
                 }
                 f.have = kept
                 f.state = "pending"
+                // a final reply is left to fileCheck; a stop that kept bytes is not a failure
+                if !notCounted && !skewFirst && !(resumable && received > 0),
+                   case .retry = FileRules.fileStatus(upload: false, status: status, error: f.replyError, retryAfter: nil),
+                   FileRules.downloadGivesUp(failFrom: f.failFrom, nowSec: nowSec) {
+                    f.state = "failed"
+                    f.code = FileRules.FinalCode.failed.rawValue
+                    f.error = FileRules.downloadFailed
+                }
             }
             try saveFile(f)
         }

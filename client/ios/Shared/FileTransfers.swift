@@ -417,17 +417,19 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
     }
 
     /// App: an ended download is checked. A damaged first blob, a take-over and an error to retry
-    /// start again (the error at once, then after a wait: FileRules.downloadRetryWait).
-    private func settle(_ id: Int64, core: Core, cancelled: Bool) {
+    /// start again (the error after a wait: FileRules.downloadNextWait; `progressed`: the run kept new bytes).
+    private func settle(_ id: Int64, core: Core, cancelled: Bool, progressed: Bool = false) {
         let next = try? core.fileCheck(id, dir: dir)
-        let used = Int64((try? core.store.file(id))?.attempts ?? 1)
+        let g = try? core.store.file(id)
+        let fallback = FileRules.downloadNextWait(used: Int64(g?.attempts ?? 1), progressed: progressed,
+                                                  failFrom: g?.failFrom, nowSec: core.clock())
         switch next {
         case .again?, .signAgain?: startDownload(id, core: core, manual: false)
-        case .retry(let w)?: startDownload(id, core: core, manual: false, wait: w, fallback: FileRules.downloadRetryWait(used: used))
+        case .retry(let w)?: startDownload(id, core: core, manual: false, wait: w, fallback: fallback)
         case nil:
             // no reply: a take-over starts here at once, a transport error as an error to retry
             if let f = try? core.store.file(id), f.state == "pending" {
-                startDownload(id, core: core, manual: false, fallback: cancelled ? nil : FileRules.downloadRetryWait(used: used))
+                startDownload(id, core: core, manual: false, fallback: cancelled ? nil : fallback)
             }
         default: break
         }
@@ -616,7 +618,7 @@ final class FileTransfers: NSObject, URLSessionDownloadDelegate, URLSessionDataD
         } catch {
             return hold(e)
         }
-        if role == .app { withCore { settle(e.id, core: $0, cancelled: cancelled) } }
+        if role == .app { withCore { settle(e.id, core: $0, cancelled: cancelled, progressed: e.resumable && e.received > 0) } }
     }
 
     /// Keeps the file host's wait hint (the Retry-After header) for that

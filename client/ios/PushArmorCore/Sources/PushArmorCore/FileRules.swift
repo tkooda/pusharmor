@@ -12,6 +12,10 @@ public enum FileRules {
     public static let freeMargin: Int64 = 10_000_000
     /// Automatic download attempts of a file stop this long (s) after its first failed run.
     public static let downloadRetryFor: Int64 = 3600
+    /// A run that kept at least this many new bytes starts the download retry waits over.
+    public static let downloadResetBytes: Int64 = 1_048_576
+    /// The wait (s) after a run that kept new bytes.
+    public static let downloadResumeWait: Int64 = 1
     /// An upload and at most 2 automatic retries of the same send.
     public static let uploadTries = 3
     /// Memory one streaming seal or open needs; the free-memory check before a decrypt asks for this much.
@@ -119,10 +123,12 @@ public enum FileRules {
             self.failFrom = failFrom
         }
 
-        /// A run starts at `nowSec` with `have` bytes stored. nil: the automatic attempts are over
-        /// (downloadGivesUp).
+        /// A run starts at `nowSec` with `have` bytes stored, even at or past the give-up mark (a
+        /// failure decides the give-up: Store.fileTaskEnded). nil: the run before it was killed with
+        /// no bytes gained and that failure is at or past the mark (downloadGivesUp).
         public func start(have: Int64, nowSec: Int64) -> Attempts? {
-            if FileRules.downloadGivesUp(failFrom: failFrom, nowSec: nowSec) { return nil }
+            let killed = openAt >= 0 && have <= openAt
+            if killed && FileRules.downloadGivesUp(failFrom: failFrom ?? nowSec, nowSec: nowSec) { return nil }
             return Attempts(used: settled(have) + 1, openAt: have, failFrom: failFrom)
         }
 
@@ -133,8 +139,11 @@ public enum FileRules {
         public func failed(nowSec: Int64) -> Attempts { Attempts(used: used, openAt: -1, failFrom: failFrom ?? nowSec) }
 
         /// The system stopped the run at `nowSec` with `have` bytes stored: it counts only when it
-        /// gained no bytes.
+        /// gained no bytes; one that gained downloadResetBytes or more starts the waits over.
         public func stopped(have: Int64, nowSec: Int64) -> Attempts {
+            if openAt >= 0 && have - openAt >= FileRules.downloadResetBytes {
+                return Attempts(used: 0, openAt: -1, failFrom: failFrom)
+            }
             let u = settled(have)
             return Attempts(used: u, openAt: -1, failFrom: u == used ? (failFrom ?? nowSec) : failFrom)
         }
@@ -145,6 +154,15 @@ public enum FileRules {
     /// The wait (s) before the next automatic download attempt after `used` attempts: the first
     /// retry at once, then 5 s, 10 s, 20 s (BackgroundRetry).
     public static func downloadRetryWait(used: Int64) -> Int64 { BackgroundRetry.wait(Int(max(used, 1) - 1)) }
+
+    /// The wait (s) at `nowSec` before the next automatic download attempt: downloadResumeWait
+    /// after a run that kept new bytes (`progressed`), else downloadRetryWait. It never ends past
+    /// downloadRetryFor after `failFrom`, so the last attempt runs at that mark.
+    public static func downloadNextWait(used: Int64, progressed: Bool, failFrom: Int64?, nowSec: Int64) -> Int64 {
+        let w = progressed ? downloadResumeWait : downloadRetryWait(used: used)
+        guard let t = failFrom else { return w }
+        return max(min(w, t + downloadRetryFor - nowSec), 0)
+    }
 
     /// A file URL: https on a pusharmor.com host, port 443, no user name or password.
     public static func fileURLOK(_ s: String) -> Bool {
