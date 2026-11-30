@@ -20,6 +20,14 @@ final class BackgroundTapTests: XCTestCase {
         XCTAssertNil(AppModel.tapRow(nil, store: store))
     }
 
+    /// A Copy tap on a cold launch is not held back for the launch; the other taps are.
+    func testCopyTapIsNotDeferredOnColdLaunch() {
+        XCTAssertFalse(AppModel.defersTap(action: "COPY", started: false))
+        XCTAssertTrue(AppModel.defersTap(action: "OPEN", started: false))
+        XCTAssertFalse(AppModel.defersTap(action: "OPEN", started: true))
+        XCTAssertFalse(AppModel.defersTap(action: "COPY", started: true))
+    }
+
     /// No account and notifications off: the explainer. It routes again on each foreground,
     /// so turning notifications on in Settings goes on to the log-in screen.
     func testExplainerRoutesAgainOnForeground() throws {

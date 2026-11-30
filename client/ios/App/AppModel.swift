@@ -1192,7 +1192,12 @@ final class AppModel: ObservableObject {
 
     /// Notification tap routing (section 10).
     func handleTap(_ info: [AnyHashable: Any], action: String) async {
-        if !started { pendingTap = (info, action); return }
+        if AppModel.defersTap(action: action, started: started) { pendingTap = (info, action); return }
+        // a Copy on a cold launch runs at once: the store is opened here, ahead of start()
+        if !started, store == nil {
+            try? env.prepareDirectories()
+            store = (try? env.openStoreChecked()) ?? nil
+        }
         let key = store.flatMap { try? TapStamp.key($0) }
         if let m = TapStamp.drainM(info, key: key), let core = core {
             _ = await core.receiveTapped(m, inbox: env.inbox)
@@ -1217,6 +1222,10 @@ final class AppModel: ObservableObject {
         default: break
         }
     }
+
+    /// A tap waits for the launch to finish, except Copy: it must run in the delegate callback,
+    /// which is all the time the system gives an app that was not running.
+    static func defersTap(action: String, started: Bool) -> Bool { !started && action != "COPY" }
 
     /// The result of a notification Copy as a local notification: line one is the title,
     /// line two the body. No category, so it carries no Copy action.
