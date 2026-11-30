@@ -117,6 +117,9 @@ class Settings(private val context: Context, private val dao: PaDao) {
         val UP_P256DH = stringPreferencesKey("up_p256dh")
         val UP_AUTH = stringPreferencesKey("up_auth")
         val UP_REGISTERED_AT = longPreferencesKey("up_registered_at")
+        /** When the current UnifiedPush registration started (local clock ms), and the quick drops in a row since one lasted 10 s. */
+        val UP_REG_START = longPreferencesKey("up_reg_start")
+        val UP_DROPS = intPreferencesKey("up_drops")
         val UP_VERIFIED = booleanPreferencesKey("up_verified")
         /** The relay server refused the stored UnifiedPush address; cleared when an address is accepted. */
         val PUSH_REFUSED = booleanPreferencesKey("push_refused")

@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.pusharmor.app.PaApp
+import com.pusharmor.protocol.FileRules.Attempts
 import com.pusharmor.protocol.FileValue
 import com.pusharmor.protocol.InnerMessage
 import com.pusharmor.protocol.StrictJson
@@ -30,6 +31,18 @@ object FileWork {
 
     /** The first failed attempt of the count (no retry_after) is tried again at once, once; later ones wait the backoff. */
     fun tryAgainNow(r: FileDownload.Run, used: Int): Boolean = r is FileDownload.Run.Retry && (r.wait ?: 0) <= 0 && used == 1
+
+    /**
+     * The wait in seconds before the next automatic run after a failed run [runAttemptCount] of the job at [now]:
+     * a [retryAfter] longer than the backoff is waited in full; else the backoff (10 s doubling per run) is cut so
+     * the last run starts at the give-up mark, never sooner than the WorkManager minimum. null: the backoff as it is.
+     */
+    fun retryWaitSec(a: Attempts, retryAfter: Long?, runAttemptCount: Int, now: Long): Long? {
+        if (retryAfter != null && retryAfter > RETRY_START_SEC) return retryAfter
+        val backoff = RETRY_START_SEC shl minOf(runAttemptCount, 20)
+        val left = a.leftSec(now) ?: return null
+        return if (left < backoff) maxOf(left, RETRY_START_SEC) else null
+    }
 
     /**
      * [unmeteredOnly]: the picker allows the file on Wi-Fi only. [manual]: a tap on Download, recorded in the
@@ -69,9 +82,9 @@ class FileDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
         }
         return when (r) {
             is FileDownload.Run.Retry -> {
-                // a retry_after longer than the backoff is waited in full
-                val wait = r.wait
-                if (wait != null && wait > FileWork.RETRY_START_SEC) {
+                // a retry_after longer than the backoff is waited in full; the last backoff wait ends at the give-up mark
+                val wait = FileWork.retryWaitSec(g.fileStore.state(key).attempts, r.wait, runAttemptCount, System.currentTimeMillis() / 1000)
+                if (wait != null) {
                     FileWork.download(applicationContext, g.fileStore, key, f, name, inputData.getBoolean("unmetered", false), manual = false, delaySec = wait)
                     Result.success()
                 } else Result.retry()

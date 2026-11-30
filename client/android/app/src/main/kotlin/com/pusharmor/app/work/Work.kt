@@ -21,6 +21,7 @@ import com.pusharmor.app.Graph
 import com.pusharmor.app.PaApp
 import com.pusharmor.app.data.Settings
 import com.pusharmor.app.push.PushDispatcher
+import com.pusharmor.app.push.UnifiedPushSupport
 import com.pusharmor.protocol.Countdown
 import com.pusharmor.protocol.engine.PairingEngine
 import com.pusharmor.protocol.engine.PairingRow
@@ -112,6 +113,12 @@ object Work {
     fun upPushRequest(probe: String?, m: String?): OneTimeWorkRequest = OneTimeWorkRequestBuilder<UpPushWorker>()
         .setInputData(workDataOf("probe" to probe, "m" to m))
         .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build()
+
+    /** Unique "up-register": registers with the UnifiedPush app again after [delayMs] (a drop of a registration that lasted under 10 s). */
+    fun upRegister(context: Context, delayMs: Long) {
+        WorkManager.getInstance(context).enqueueUniqueWork("up-register", ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<UpRegisterWorker>().setInitialDelay(delayMs, TimeUnit.MILLISECONDS).build())
+    }
 
     /** unique "logout"; a new Log out tap or app open runs it now (REPLACE). */
     fun logout(context: Context) {
@@ -221,6 +228,14 @@ class UpPushWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         if (probe != null) {
             try { g.session.confirmProbe(probe) } catch (e: Exception) { Log.w("PushArmor", "UnifiedPush probe confirm failed", e) }
         } else PushDispatcher.onPush(g, inputData.getString("m"), fcm = false)
+    }
+}
+
+class UpRegisterWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val g = (applicationContext as PaApp).graph
+        if (UnifiedPushSupport.active(g)) UnifiedPushSupport.reRegister(g, System.currentTimeMillis())
+        return Result.success()
     }
 }
 

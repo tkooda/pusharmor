@@ -65,6 +65,40 @@ object UnifiedPushSupport {
 
     fun distributors(context: Context): List<String> = installed(context)
 
+    /** A registration that lasted this long is registered again at once when the UnifiedPush app drops it. */
+    const val QUICK_DROP_MS = 10_000L
+
+    /**
+     * The UnifiedPush app dropped the registration at [now] that started at [startedAt] (null = not known): null =
+     * register again at once (it lasted [QUICK_DROP_MS] or more, which also resets the schedule), else the wait in ms
+     * after [drops] quick drops in a row: 10 s doubling to 1 hour.
+     */
+    fun reRegisterDelay(startedAt: Long?, drops: Int, now: Long): Long? =
+        if (startedAt == null || now - startedAt >= QUICK_DROP_MS) null else minOf(Work.BACKOFF_START_MS shl minOf(drops, 20), Work.RETRY_MAX_MS)
+
+    /** The UnifiedPush app dropped the registration at [now]: register again at once, or later when it lasted under 10 s. */
+    fun dropped(g: Graph, now: Long) {
+        clearEndpoint(g)
+        // After a switch to Google the distributor confirms the unregister: do not register again.
+        if (!active(g)) return
+        val s = g.settings
+        val drops = s.get(Settings.K.UP_DROPS) ?: 0
+        val delay = reRegisterDelay(s.get(Settings.K.UP_REG_START), drops, now)
+        if (delay == null) {
+            s.set(Settings.K.UP_DROPS, null)
+            reRegister(g, now)
+        } else {
+            s.set(Settings.K.UP_DROPS, drops + 1)
+            Work.upRegister(g.app, delay)
+        }
+    }
+
+    /** Registers again after a drop. Removed inside the UnifiedPush app: the only installed one is not saved again. */
+    fun reRegister(g: Graph, now: Long) {
+        g.settings.set(Settings.K.UP_REG_START, now)
+        register(g, saveOnly = false)
+    }
+
     /** UnifiedPush is the push method in use: chosen, or the default without Google Play services. */
     fun active(type: String?, playServices: Boolean): Boolean = type == "unifiedpush" || (type == null && !playServices)
 
@@ -168,6 +202,7 @@ object UnifiedPushSupport {
         val a = auth?.let { strict(it) } ?: return setupFailed(g, "up_keys")
         setupOk(g)
         val s = g.settings
+        s.set(Settings.K.UP_REG_START, System.currentTimeMillis())
         if (s.get(Settings.K.UP_ENDPOINT) == url && s.get(Settings.K.UP_P256DH) == p && s.get(Settings.K.UP_AUTH) == a) return
         s.set(Settings.K.UP_ENDPOINT, url); s.set(Settings.K.UP_P256DH, p); s.set(Settings.K.UP_AUTH, a)
         s.set(Settings.K.PUSH_TYPE, "unifiedpush")

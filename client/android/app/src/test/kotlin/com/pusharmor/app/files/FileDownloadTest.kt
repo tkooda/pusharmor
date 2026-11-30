@@ -4,6 +4,7 @@ import com.pusharmor.crypto.B64url
 import com.pusharmor.crypto.FileCrypt
 import com.pusharmor.net.FileClient.Fetch
 import com.pusharmor.net.FileError
+import com.pusharmor.protocol.FileRules
 import com.pusharmor.protocol.FileRules.FinalCode
 import com.pusharmor.protocol.FileValue
 import org.junit.After
@@ -61,25 +62,33 @@ class FileDownloadTest {
         assertEquals(FileDownload.Run.Done, run(manual = true))
     }
 
-    /** Background attempts give up by time: still tried after many failures within the hour, then Download failed. */
-    @Test fun attemptsStopAnHourAfterTheFirstFailure() {
+    /** Background attempts give up by time: the last backoff wait is cut so the last run starts at the hour mark; its failure gives up. */
+    @Test fun lastRetryRunsAtTheHourMarkThenGivesUp() {
         val far = f.copy(expires = clockMs / 1000 + 86400)
         val start = clockMs
-        // the job's schedule: one inline retry, then 10 s doubling
-        var wait = 0L
-        while (clockMs - start + wait * 1000 < 3_600_000) {
-            clockMs += wait * 1000
+        steps += { Fetch.Retry(null) }
+        assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf")) // the first failure; tried again at once
+        // the job's schedule: WorkManager's 10 s doubling backoff, or the cut wait the job queues itself
+        val runsAt = mutableListOf<Long>()
+        var n = 0
+        var r: FileDownload.Run
+        while (true) {
+            runsAt += clockMs - start
             steps += { Fetch.Retry(null) }
-            assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf"))
-            wait = if (wait == 0L) FileWork.RETRY_START_SEC else wait * 2
+            r = dl.run("k1", far, "a.pdf")
+            if (r !is FileDownload.Run.Retry) break
+            val cut = FileWork.retryWaitSec(store.state("k1").attempts, null, n, clockMs / 1000)
+            clockMs += (cut ?: (FileWork.RETRY_START_SEC shl n)) * 1000
+            n = if (cut != null) 0 else n + 1
         }
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), r)
+        assertEquals(3_600_000L, runsAt.last())
+        assertTrue(runsAt.dropLast(1).all { it < 3_600_000 })
         assertTrue(calls > 5) // past the old count of five
-        clockMs = start + 3_600_000
-        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
-        val n = calls
+        val n2 = calls
         // the same row until a tap: a tap starts again
         assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
-        assertEquals(n, calls)
+        assertEquals(n2, calls)
         steps += whole()
         store.markManual("k1")
         assertEquals(FileDownload.Run.Done, dl.run("k1", far, "a.pdf"))
@@ -97,7 +106,30 @@ class FileDownloadTest {
         assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf"))
         assertEquals(t0, store.state("k1").attempts.failAt)
         clockMs += 1000
+        steps += { Fetch.Retry(null) }
         assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+    }
+
+    /** The last wait ends at the hour mark, never under the WorkManager minimum; a long retry_after is waited in full. */
+    @Test fun lastWaitIsCutToTheHourMark() {
+        val t0 = 1_000_000L
+        val a = FileRules.Attempts(3, -1, t0)
+        assertEquals(null, FileWork.retryWaitSec(FileRules.Attempts(), null, 4, t0)) // no failure yet: the backoff
+        assertEquals(null, FileWork.retryWaitSec(a, null, 0, t0 + 100)) // 10 s fits before the mark
+        assertEquals(600L, FileWork.retryWaitSec(a, null, 10, t0 + 3000)) // 10240 s cut to the mark
+        assertEquals(10L, FileWork.retryWaitSec(a, null, 3, t0 + 3595)) // 5 s left: the 10 s minimum
+        assertEquals(30L, FileWork.retryWaitSec(a, 30, 0, t0 + 3595))
+    }
+
+    /** A system stop with no bytes gained after the hour mark is the last failure too. */
+    @Test fun stopWithNoBytesAfterTheMarkGivesUp() {
+        val far = f.copy(expires = clockMs / 1000 + 86400)
+        steps += { Fetch.Retry(null) }
+        assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf"))
+        clockMs += 3_600_000
+        steps += { Fetch.Stopped }
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+        assertEquals(2, calls)
     }
 
     /** Only the first failed attempt with no retry_after is tried again at once. */

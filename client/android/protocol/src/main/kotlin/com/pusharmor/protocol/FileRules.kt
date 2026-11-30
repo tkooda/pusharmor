@@ -95,14 +95,21 @@ object FileRules {
      * stored when the current run started, -1 when no run is open; [failAt]: Unix seconds of the first failure,
      * 0 = none. A run is counted when it starts, so a killed process cannot lose the count; a run that the system
      * stopped after it gained bytes is not counted. A run that failed, or was stopped or killed with no bytes
-     * gained, is a failure; no run starts by itself [DOWNLOAD_GIVE_UP_SEC] or more after the first one.
+     * gained, is a failure; a failure [DOWNLOAD_GIVE_UP_SEC] or more after the first one ends the automatic attempts.
      */
     data class Attempts(val used: Int = 0, val openAt: Long = -1, val failAt: Long = 0) {
-        /** A run starts at [now] with [have] bytes stored. null: the automatic attempts are used up. */
+        /** A run starts at [now] with [have] bytes stored. null: the automatic attempts are used up (a killed run was the last failure). */
         fun start(have: Long, now: Long): Attempts? {
-            val fa = if (openAt >= 0 && have <= openAt) failed(now).failAt else failAt
-            return if (fa > 0 && now - fa >= DOWNLOAD_GIVE_UP_SEC) null else Attempts(settled(have) + 1, have, fa)
+            val killed = openAt >= 0 && have <= openAt
+            val fa = if (killed) failed(now).failAt else failAt
+            return if (killed && fa > 0 && now - fa >= DOWNLOAD_GIVE_UP_SEC) null else Attempts(settled(have) + 1, have, fa)
         }
+
+        /** A failure at [now] is the last automatic one: [DOWNLOAD_GIVE_UP_SEC] or more after the first failure. */
+        fun giveUp(now: Long): Boolean = failAt > 0 && now - failAt >= DOWNLOAD_GIVE_UP_SEC
+
+        /** Seconds from [now] to the give-up mark ([DOWNLOAD_GIVE_UP_SEC] after the first failure); null with no failure. */
+        fun leftSec(now: Long): Long? = if (failAt > 0) failAt + DOWNLOAD_GIVE_UP_SEC - now else null
 
         /** The run ended by itself (done or a final error): it counts. */
         fun end(): Attempts = Attempts(used, -1, failAt)

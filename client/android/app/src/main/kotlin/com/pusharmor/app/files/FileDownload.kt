@@ -11,8 +11,8 @@ import java.io.File
 
 /**
  * One run of the download job of a received file. The job checks file.expires at each start (WorkManager has
- * no deadline), counts automatic attempts across runs (none starts [FileRules.DOWNLOAD_GIVE_UP_SEC] or more after
- * the first failure; a system stop that gained bytes is not a failure), checks free space (2 x size + margin), resumes the blob with Range, and checks
+ * no deadline), counts automatic attempts across runs (a failure [FileRules.DOWNLOAD_GIVE_UP_SEC] or more after
+ * the first one gives up; a system stop that gained bytes is not a failure), checks free space (2 x size + margin), resumes the blob with Range, and checks
  * size and sha256 right after the last byte, with one re-download on a mismatch.
  */
 class FileDownload(
@@ -60,11 +60,19 @@ class FileDownload(
             while (true) {
                 val r = fetch(f, name, blob, stopped)
                 if (r == Fetch.Stopped) {
-                    store.put(key, s.copy(attempts = s.attempts.stopped(blob.length(), nowSec())))
+                    val now = nowSec()
+                    val a = s.attempts.stopped(blob.length(), now)
+                    // a stop with no bytes gained is a failure: the last one gives up
+                    if (blob.length() <= s.attempts.openAt && a.giveUp(now)) return final(key, s.copy(attempts = a), FinalCode.FAILED, FileRules.DOWNLOAD_FAILED)
+                    store.put(key, s.copy(attempts = a))
                     return Run.Stopped
                 }
                 if (r is Fetch.Retry) {
-                    store.put(key, s.copy(attempts = s.attempts.failed(nowSec())))
+                    val now = nowSec()
+                    val a = s.attempts.failed(now)
+                    // the run at (or past) the give-up mark was the last automatic one
+                    if (a.giveUp(now)) return final(key, s.copy(attempts = a), FinalCode.FAILED, FileRules.DOWNLOAD_FAILED)
+                    store.put(key, s.copy(attempts = a))
                     return Run.Retry(r.wait)
                 }
                 if (r == Fetch.Done && blob.length() == f.size + FileCrypt.BLOB_OVERHEAD && blob.inputStream().use { FileCrypt.sha256(it) } == f.sha256) {

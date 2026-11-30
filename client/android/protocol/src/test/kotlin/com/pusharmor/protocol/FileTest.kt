@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,7 +116,10 @@ class FileTest {
         assertEquals(20, a.used)
         assertEquals(t0, a.failAt)
         assertEquals(21, a.start(0, t0 + FileRules.DOWNLOAD_GIVE_UP_SEC - 1)!!.used)
-        assertNull(a.start(0, t0 + FileRules.DOWNLOAD_GIVE_UP_SEC))
+        // the run at the mark still starts; its failure is the last
+        assertFalse(a.giveUp(t0 + FileRules.DOWNLOAD_GIVE_UP_SEC - 1))
+        val last = a.start(0, t0 + FileRules.DOWNLOAD_GIVE_UP_SEC)!!
+        assertTrue(last.failed(t0 + FileRules.DOWNLOAD_GIVE_UP_SEC).giveUp(t0 + FileRules.DOWNLOAD_GIVE_UP_SEC))
         // a run that ends by itself keeps the first failure
         assertEquals(t0, a.start(0, t0 + 5)!!.end().failAt)
         assertEquals(0, Attempts().start(0, t0)!!.end().failAt)
