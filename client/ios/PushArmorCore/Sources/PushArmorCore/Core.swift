@@ -58,11 +58,20 @@ public final class Core: @unchecked Sendable {
     static let replyRetryFor: Int64 = 3600
     /// The wait before an automatic reply resend; a test replaces it.
     public var replyRetrySleep: @Sendable (Double) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
-    /// Peers with a reply resend task running (one per peer).
-    let replyRetryLock = NSLock()
+    /// Peers with a reply resend task running (one per peer). Recursive: a give-up is reported under it.
+    let replyRetryLock = NSRecursiveLock()
     var replyRetrying: Set<PeerId> = []
-    /// A Reply tap's failure that the tap showed while the peer's resend task ran; the task takes it as its last.
-    var replyTapShown: [PeerId: PairSendResult] = [:]
+    /// A send's failure that came while the peer's resend task ran, and whether the caller showed it
+    /// (a Reply tap); the task takes it as its last.
+    var replyTapShown: [PeerId: (result: PairSendResult, shown: Bool)] = [:]
+    /// Counted up by stopReplyRetries: resend tasks of an ended session stop and report no give-up.
+    var replyRetrySession = 0
+    /// The session of the reply resends; a give-up reported in an ended one is dropped.
+    public var replySession: Int {
+        replyRetryLock.lock()
+        defer { replyRetryLock.unlock() }
+        return replyRetrySession
+    }
     /// Automatic reply resends gave up: the peer and the failure that ended them (the app shows the pairing error).
     public var onReplyGaveUp: (@Sendable (PeerId, PairSendResult) -> Void)?
 

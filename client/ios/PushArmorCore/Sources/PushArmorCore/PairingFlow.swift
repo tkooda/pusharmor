@@ -262,30 +262,47 @@ extension Core {
     /// Giving up at the mark, or on a server wait that ends past it, calls onReplyGaveUp with the failure that ended it
     /// (`last`: the failed send that started the task, then each failed resend). A "waiting" last resend
     /// reports the server's wait, or when it ended the plain pairing error. `shown`: the caller showed `first`, so a give-up
-    /// with it before any resend is not reported; with a task already running, that task takes `first` as shown.
+    /// with it before any resend is not reported; with a task already running, that task takes `first` and whether it
+    /// showed. The task also stops when this device is logged out or its session ended (stopReplyRetries).
     func startReplyRetry(_ peer: PeerId, last first: PairSendResult, shown: Bool = false) {
         replyRetryLock.lock()
         let started = replyRetrying.insert(peer).inserted
-        if !started && shown { replyTapShown[peer] = first }
+        // the running task takes this failure, a shown one first
+        if !started && (shown || replyTapShown[peer] == nil) { replyTapShown[peer] = (first, shown) }
+        let session = replyRetrySession
         replyRetryLock.unlock()
         guard started else { return }
         Task {
+            /// The session this task started in has not ended.
+            func live() -> Bool {
+                self.replyRetryLock.lock()
+                defer { self.replyRetryLock.unlock() }
+                return session == self.replyRetrySession
+            }
+            /// Reported under the lock, so a session end comes before or after the report, never during it.
+            func gaveUp(_ r: PairSendResult) {
+                self.replyRetryLock.lock()
+                defer { self.replyRetryLock.unlock() }
+                if session == self.replyRetrySession { self.onReplyGaveUp?(peer, r) }
+            }
             var tries = 0
             var last = first
             var showed = shown
             while true {
                 run: while true {
-                    // a Reply tap showed its failure while this task ran
+                    // a send that failed while this task ran (a Reply tap shows its own)
                     replyRetryLock.lock()
-                    if let r = replyTapShown.removeValue(forKey: peer) { last = r; showed = true }
+                    guard session == replyRetrySession else { replyRetryLock.unlock(); return }
+                    if let t = replyTapShown.removeValue(forKey: peer) { last = t.result; showed = t.shown }
                     replyRetryLock.unlock()
-                    guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { break run }
+                    guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent,
+                          (try? store.me().loggedOut) == false else { break run }
                     let now = clock()
                     let deadline = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
                     let wait: Int64
                     if now < e.notBefore {
                         guard e.notBefore <= deadline else {
-                            if !(showed && last == .rateLimited(e.notBefore)) { onReplyGaveUp?(peer, .rateLimited(e.notBefore)) }
+                            if !(showed && last == .rateLimited(e.notBefore)) { gaveUp(.rateLimited(e.notBefore)) }
                             break run
                         }
                         wait = e.notBefore - now
@@ -293,29 +310,41 @@ extension Core {
                         guard now < deadline else {
                             if case .waiting(let until) = last { last = until > now ? .rateLimited(until) : .result("failed") }
                             else if showed { break run }
-                            onReplyGaveUp?(peer, last)
+                            gaveUp(last)
                             break run
                         }
                         wait = min(BackgroundRetry.wait(tries), deadline - now)
                         tries += 1
                     }
                     if wait > 0 { await replyRetrySleep(Double(wait)) }
+                    guard live() else { return }
                     guard let cur = try? store.pairing(peer), cur.role == .x, cur.authorized, cur.unsent else { break run }
                     let res = await sendReply(cur)
                     if res == .sent { break run }
                     last = res
                     showed = false
                 }
-                // a Reply tap that failed while this task was ending joins it, so its reply is still resent
+                // a send that failed while this task was ending joins it, so its reply is still resent
                 replyRetryLock.lock()
+                guard session == replyRetrySession else { replyRetryLock.unlock(); return }
                 let joined = replyTapShown.removeValue(forKey: peer)
                 if joined == nil { replyRetrying.remove(peer) }
                 replyRetryLock.unlock()
-                guard let r = joined else { return }
-                last = r
-                showed = true
+                guard let j = joined else { return }
+                last = j.result
+                showed = j.shown
             }
         }
+    }
+
+    /// The session ended (log out, removal, another account): running reply resend tasks stop at
+    /// their next step and report no give-up; failures they had not taken yet go with them.
+    public func stopReplyRetries() {
+        replyRetryLock.lock()
+        replyRetrySession += 1
+        replyRetrying.removeAll()
+        replyTapShown.removeAll()
+        replyRetryLock.unlock()
     }
 
     /// N: send the open (r_N kept until the pairing ends).

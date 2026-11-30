@@ -129,4 +129,17 @@ final class FirstPairTests: XCTestCase {
         model.phase = .main
         XCTAssertNil(model.toast)
     }
+
+    /// A log out from another device, and an account delete or removal, also drop the held errors:
+    /// none shows after the next log in.
+    func testSessionEndDropsHeldErrors() {
+        for end in [AppModel.Phase.signedOut, .removed] {
+            let model = AppModel()
+            model.phase = .nameDevice
+            model.showOnMain(ErrorCopy.text(.remove("Laptop"), .unreachable))
+            model.phase = end                                               // as reload() or route() sets it
+            model.phase = .main
+            XCTAssertNil(model.toast)
+        }
+    }
 }

@@ -36,7 +36,13 @@ final class AppModel: ObservableObject {
         var pairs: Int? = nil
     }
 
-    @Published var phase: Phase = .loading { didSet { if phase == .main { showHeldGaveUps() } } }
+    @Published var phase: Phase = .loading {
+        didSet {
+            if phase == .main { showHeldGaveUps() }
+            // log out, a log out from another device, account delete, removal: the session ends
+            else if phase != oldValue, [Phase.signedOut, .removed, .banned].contains(phase) { endSession() }
+        }
+    }
     @Published var me: Me?
     @Published var peers: [Peer] = []
     @Published var pairings: [String: PairingEntry] = [:]
@@ -117,7 +123,17 @@ final class AppModel: ObservableObject {
     let env = AppEnvironment.shared
     private(set) var core: Core? {
         didSet {
-            core?.onReplyGaveUp = { [weak self] peer, r in Task { @MainActor in self?.replyGaveUp(peer, r) } }
+            // the core before (another account, new keys) resends no more replies
+            if oldValue !== core { oldValue?.stopReplyRetries() }
+            core?.onReplyGaveUp = { [weak self, weak c = core] peer, r in
+                // the core and session the give-up came in: one that ended before it shows is dropped
+                guard let c = c else { return }
+                let s = c.replySession
+                Task { @MainActor in
+                    guard let self = self, self.core === c, c.replySession == s else { return }
+                    self.replyGaveUp(peer, r)
+                }
+            }
         }
     }
     private(set) var store: Store?
@@ -869,7 +885,7 @@ final class AppModel: ObservableObject {
     /// later app opens until it goes through.
     func signOut() async {
         // errors held for this account do not show after the next log in
-        held = []
+        endSession()
         guard let core = core else { return }
         caption = S.stepLoggingOut
         logoutDone = 0
@@ -946,6 +962,11 @@ final class AppModel: ObservableObject {
     }
     /// Reply give-ups and errors that came while another screen showed, in the order they came.
     private var held: [Held] = []
+    /// The session ended: its held errors go, and its reply resends stop with no give-up shown.
+    private func endSession() {
+        held = []
+        core?.stopReplyRetries()
+    }
     /// An error for the main screen: off it, it is held and shows when the main screen appears.
     func showOnMain(_ t: String) {
         guard phase == .main else { held.append(.text(t)); return }

@@ -1597,6 +1597,67 @@ final class StateMachineTests: XCTestCase {
         w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
     }
 
+    /// An automatic send that fails while the resend task is ending (here as it gives up): the
+    /// task does not end, so the reply is still resent.
+    func testAutoSendWhileResendTaskEndsIsStillResent() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let gaveUp = GaveUpLog()
+        let nid = n.id
+        let fw: FakeWorker = self.w
+        x.core.replyRetrySleep = { c.now += Int64($0) }
+        x.core.onReplyGaveUp = { peer, r in
+            gaveUp.add(peer, r)
+            guard gaveUp.all.count == 1, var e = try? x.core.store.pairing(nid) else { return }
+            // the send, after the task's last check: a new hour of resends, and it failed
+            e.waitFrom = c.now
+            try? x.core.store.savePairing(e)
+            fw.lock.lock(); fw.scripted.removeAll(); fw.lock.unlock()
+            fw.script("POST", "/v1/pair/", 200, "{\"r\":\"sent\"}")
+            x.core.startReplyRetry(nid, last: .result("failed"))
+        }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(gaveUp.all.count, 1)
+        let e = try x.core.store.pairing(nid)!
+        XCTAssertFalse(e.unsent)                                            // the resend after the send went out
+        XCTAssertEqual(e.state, .replied)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+    }
+
+    /// The session ends (log out) while resends run: the task stops with no more sends and
+    /// reports no give-up, so none shows after the next log in.
+    func testResendsOfAnEndedSessionStopWithNoGiveUp() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let gaveUp = GaveUpLog()
+        let sleeps = GaveUpLog()
+        let nid = n.id
+        x.core.replyRetrySleep = { s in
+            c.now += Int64(s)
+            sleeps.add(nid, .result("slept"))
+            if sleeps.all.count == 2 { x.core.stopReplyRetries() }
+        }
+        x.core.onReplyGaveUp = { gaveUp.add($0, $1) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        try await Task.sleep(nanoseconds: 100_000_000)                     // a task that did not stop would run on
+        XCTAssertEqual(sleeps.all.count, 2)
+        XCTAssertTrue(gaveUp.all.isEmpty)
+        XCTAssertTrue(try x.core.store.pairing(nid)!.unsent)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+    }
+
     /// N committed, then X replied: plain waiting until 2 minutes pass with no answer, then the
     /// no-reply error, also after a reload. Automatic resends keep the window; Try again
     /// re-sends at once (no 60 s gate) and starts a new window.
