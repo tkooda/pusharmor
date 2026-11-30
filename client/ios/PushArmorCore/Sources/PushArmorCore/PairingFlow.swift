@@ -261,22 +261,29 @@ extension Core {
     /// the reply's first send (replyRetryFor); the last resend runs at that mark. A new entry for the same peer is sent by the same task.
     /// Giving up at the mark, or on a server wait that ends past it, calls onReplyGaveUp with the failure that ended it
     /// (`last`: the failed send that started the task, then each failed resend). A "waiting" last resend
-    /// reports the server's wait. `shown`: the caller showed `first`, so a give-up with it before any resend is not reported.
+    /// reports the server's wait, or when it ended the plain pairing error. `shown`: the caller showed `first`, so a give-up
+    /// with it before any resend is not reported; with a task already running, that task takes `first` as shown.
     func startReplyRetry(_ peer: PeerId, last first: PairSendResult, shown: Bool = false) {
         replyRetryLock.lock()
         let started = replyRetrying.insert(peer).inserted
+        if !started && shown { replyTapShown[peer] = first }
         replyRetryLock.unlock()
         guard started else { return }
         Task {
             defer {
                 replyRetryLock.lock()
                 replyRetrying.remove(peer)
+                replyTapShown[peer] = nil
                 replyRetryLock.unlock()
             }
             var tries = 0
             var last = first
             var showed = shown
             while true {
+                // a Reply tap showed its failure while this task ran
+                replyRetryLock.lock()
+                if let r = replyTapShown.removeValue(forKey: peer) { last = r; showed = true }
+                replyRetryLock.unlock()
                 guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { return }
                 let now = clock()
                 let deadline = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
@@ -289,7 +296,7 @@ extension Core {
                     wait = e.notBefore - now
                 } else {
                     guard now < deadline else {
-                        if case .waiting(let until) = last { last = .rateLimited(until) }
+                        if case .waiting(let until) = last { last = until > now ? .rateLimited(until) : .result("failed") }
                         else if showed { return }
                         onReplyGaveUp?(peer, last)
                         return

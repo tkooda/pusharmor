@@ -1470,8 +1470,8 @@ final class StateMachineTests: XCTestCase {
         w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
     }
 
-    /// Resends that give up after a "waiting" last resend (nothing went out) still show the pairing
-    /// error, with the server's wait as its second line.
+    /// Resends that give up after a "waiting" last resend (nothing went out) whose wait already ended still
+    /// show the pairing error, with the second line used when there is no wait (not "Try again in 1 second").
     func testUnsentAutoReplyGiveUpAfterWaitingShowsPairingError() async throws {
         let n = try dev("Ndev"), x = try dev("Xdev")
         await n.core.fetchPeers(force: true)
@@ -1491,9 +1491,9 @@ final class StateMachineTests: XCTestCase {
         x.core.startReplyRetry(n.id, last: .waiting(until))              // past the mark; the last resend was "waiting"
         try await waitReplyRetryEnd(x)
         XCTAssertEqual(gaveUp.all.count, 2)
-        XCTAssertEqual(gaveUp.all.last?.1, .rateLimited(until))
+        XCTAssertEqual(gaveUp.all.last?.1, .result("failed"))
         XCTAssertEqual(gaveUp.all.last.flatMap { Core.pairAgainToast(.success($0.1), name: "Ndev", now: c.now) },
-                       "Unable to pair with \"Ndev\".\nToo many tries. Try again in 1 second.")
+                       "Unable to pair with \"Ndev\".\nIt has not finished turning on notifications. Open PushArmor on it.")
     }
 
     /// Reply that the server answers with a wait past the new hour: the tap shows the pairing
@@ -1519,6 +1519,48 @@ final class StateMachineTests: XCTestCase {
         XCTAssertEqual(r, .rateLimited(c.now + 7200))
         XCTAssertNotNil(r.flatMap { Core.pairAgainToast(.success($0), name: "Ndev", now: c.now) })   // the tap shows it
         XCTAssertEqual(gaveUp.all.count, 1)                                 // the resend task does not show it again
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+    }
+
+    /// Reply while the resend task runs (here in its wait), answered with a server wait past the new hour:
+    /// the tap shows the pairing error; the running task, which then gives up, does not show it a second time.
+    func testReplyTapWhileResendsRunShowsPairingErrorOnce() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let gaveUp = GaveUpLog()
+        x.core.replyRetrySleep = { c.now += Int64($0) }
+        x.core.onReplyGaveUp = { gaveUp.add($0, $1) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(gaveUp.all.count, 1)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+        let nid = n.id
+        var e = try x.core.store.pairing(nid)!
+        e.waitFrom = c.now                                                  // a new hour of resends
+        try x.core.store.savePairing(e)
+        let log = ReplyRetryLog()
+        let taps = GaveUpLog()
+        let fw: FakeWorker = self.w
+        x.core.replyRetrySleep = { d in
+            c.now += Int64(d)
+            log.add(c.now)
+            if log.at.count == 1 {                                          // the tap, during the task's first wait
+                fw.script("POST", "/v1/pair/", 429, "{\"error\":\"rate limited\"}", retryAfter: "7200")
+                if let r = await x.core.tapReply(nid) { taps.add(nid, r) }
+            }
+        }
+        w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}")             // the task's first resend
+        x.core.startReplyRetry(nid, last: .result("failed"))
+        try await waitReplyRetryEnd(x)
+        let nb = try x.core.store.pairing(nid)!.notBefore
+        XCTAssertEqual(taps.all.count, 1)
+        XCTAssertEqual(taps.all.first?.1, .rateLimited(nb))                 // the tap shows it
+        XCTAssertEqual(gaveUp.all.count, 1)                                 // the running task does not show it again
         w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
     }
 

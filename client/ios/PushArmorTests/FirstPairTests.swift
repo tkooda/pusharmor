@@ -59,4 +59,27 @@ final class FirstPairTests: XCTestCase {
         model.phase = .main
         XCTAssertNil(model.toast)
     }
+
+    private func source(_ path: String) throws -> String {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(path)
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// A Remove or Codes match failure while another screen shows: the error shows when the main screen appears, once.
+    func testRemoveAndApproveErrorsOffTheMainScreenShowOnTheMainScreen() throws {
+        let model = AppModel()
+        model.phase = .signedOut
+        let t = ErrorCopy.text(.remove("Laptop"), .unreachable)
+        model.showOnMain(t)
+        XCTAssertNil(model.toast)
+        model.phase = .main
+        XCTAssertEqual(model.toast, t)
+        model.toast = nil
+        model.phase = .main
+        XCTAssertNil(model.toast)
+        let app = try source("App/AppModel.swift")
+        XCTAssertTrue(app.contains("if let t = Core.failText(out, .remove(label(p))) { showOnMain(t) }"))
+        XCTAssertTrue(app.contains("reload()\n            if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t) }"))
+        XCTAssertFalse(app.contains("if phase == .main, let t = Core.failText(out, .remove(label(p)))"))
+    }
 }

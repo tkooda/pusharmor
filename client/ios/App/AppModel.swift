@@ -936,10 +936,20 @@ final class AppModel: ObservableObject {
     }
     /// Reply give-ups that came while another screen showed.
     private var heldGaveUps: [(PeerId, PairSendResult)] = []
+    /// Errors that came while another screen showed.
+    private var heldToasts: [String] = []
+    /// An error for the main screen: off it, it is held and shows when the main screen appears.
+    func showOnMain(_ t: String) {
+        guard phase == .main else { heldToasts.append(t); return }
+        toast = t
+    }
     private func showHeldGaveUps() {
         let held = heldGaveUps
         heldGaveUps = []
         for (peer, r) in held { replyGaveUp(peer, r) }
+        let toasts = heldToasts
+        heldToasts = []
+        for t in toasts { showOnMain(t) }
     }
     /// Reply: one run per device at a time, so a double tap sends one pair message.
     func reply(_ p: Peer) async {
@@ -972,7 +982,7 @@ final class AppModel: ObservableObject {
         await once("remove:" + p.id.text) {
             let out = try? await core.removePeer(p.id)
             reload()
-            if phase == .main, let t = Core.failText(out, .remove(label(p))) { toast = t }
+            if let t = Core.failText(out, .remove(label(p))) { showOnMain(t) }
         }
     }
     func localDelete(_ p: Peer) async { await core?.localDelete(p.id); reload() }
@@ -991,7 +1001,7 @@ final class AppModel: ObservableObject {
             r = await core?.approve(p.id)
             // the app removes the reply notice once N shows the fingerprint
             reload()
-            if phase == .main, let t = Core.failText(r, .confirm(label(p))) { toast = t }
+            if let t = Core.failText(r, .confirm(label(p))) { showOnMain(t) }
         }
         return r
     }

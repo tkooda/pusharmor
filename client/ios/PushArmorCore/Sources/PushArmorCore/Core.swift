@@ -61,6 +61,8 @@ public final class Core: @unchecked Sendable {
     /// Peers with a reply resend task running (one per peer).
     let replyRetryLock = NSLock()
     var replyRetrying: Set<PeerId> = []
+    /// A Reply tap's failure that the tap showed while the peer's resend task ran; the task takes it as its last.
+    var replyTapShown: [PeerId: PairSendResult] = [:]
     /// Automatic reply resends gave up: the peer and the failure that ended them (the app shows the pairing error).
     public var onReplyGaveUp: (@Sendable (PeerId, PairSendResult) -> Void)?
 
