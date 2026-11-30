@@ -1186,6 +1186,43 @@ KEY_HEADER = ("# PushArmor private keys of this device. Keep this file secret: w
               "# read the messages sent to this device and send as this device. Do not copy or share it.\n")
 
 
+def update_line():
+    """The update step for how this copy was installed, or None when unknown. Never raises."""
+    try:
+        from importlib import metadata
+        from pathlib import Path
+        import site
+        try:
+            dist = metadata.distribution("pusharmor")
+        except metadata.PackageNotFoundError:
+            dist = None
+        me = Path(__file__).resolve()
+        mods = [Path(f.locate()).resolve() for f in (dist.files or []) if f.name == "pusharmor.py"] if dist else []
+        if me not in mods:  # a single file, or a file other than the installed one
+            return "Download the new pusharmor.py from https://pusharmor.com/download"
+        installer = (dist.read_text("INSTALLER") or "").strip()
+        prefix = Path(sys.prefix).resolve()
+        home = Path("~").expanduser()
+        pipx_home = os.environ.get("PIPX_HOME")
+        if prefix.parent.name == "venvs" and ("pipx" in prefix.parent.parent.parts
+                                              or (pipx_home and prefix.parent == Path(pipx_home).resolve() / "venvs")):
+            return "Update it with: pipx upgrade pusharmor"
+        uv_dir = Path(os.environ.get("UV_TOOL_DIR") or home / ".local" / "share" / "uv" / "tools").resolve()
+        if installer == "uv" and uv_dir in prefix.parents:
+            return "Update it with: uv tool upgrade pusharmor"
+        if installer == "pip":
+            user = Path(site.getusersitepackages()).resolve() in me.parents
+            return "Update it with: %s -m pip install --upgrade%s pusharmor" % (sys.executable, " --user" if user else "")
+    except Exception:
+        pass
+    return None
+
+
+def too_old():
+    line = update_line()
+    return "This version of PushArmor is too old.\n" + line if line else TOO_OLD
+
+
 class Fail(Exception):
     """A one-line reason for stderr and an exit code. action: an "Unable to ..." line to show instead of the
     command's own."""
@@ -1222,7 +1259,7 @@ class ApiError(Exception):
         if self.status == 413 and self.error == "too large":
             return TOO_LONG
         if self.status == 426:
-            return TOO_OLD
+            return too_old()
         return REFUSED % self.status
 
 
@@ -1945,7 +1982,7 @@ class Api:
                 j = {}
             j = j if isinstance(j, dict) else {}
             if status == 426:
-                raise Fail(TOO_OLD)
+                raise Fail(too_old())
             epoch = hdrs.get("pa-epoch", "")
             if status == 401 and j.get("error") == "clock skew" and not skewed and re.fullmatch(r"[0-9]{1,12}", epoch):
                 skewed = True
@@ -3011,7 +3048,7 @@ def upload_file(cx, f, length, file_sha256, name):
         if hint:
             api.hold_set("/v1/file", hint)
         if status == 426:
-            raise Fail(TOO_OLD)
+            raise Fail(too_old())
         epoch = hdrs.get("pa-epoch", "")
         if status == 401 and j.get("error") == "clock skew" and not skewed and re.fullmatch(r"[0-9]{1,12}", epoch):
             skewed = True

@@ -595,6 +595,7 @@ def test_not_logged_in(tmp_path, capsys):
 # ---- HTTP rules ----
 
 def test_426_update(monkeypatch):
+    monkeypatch.setattr(pa, "update_line", lambda: None)
     monkeypatch.setattr(pa, "http_request", lambda *a: (426, {}, b'{"error":"update required"}'))
     with pytest.raises(pa.Fail) as e:
         pa.Api("https://r.example", {"id": "x", "sign": pa.new_key()[0]}).call("GET", "/v1/peers")
@@ -2420,6 +2421,7 @@ def _offline(*a):
 ])
 def test_error_is_one_line_reason(reply, code, reason, net, tmp_path, monkeypatch, capsys):
     login(monkeypatch, tmp_path)
+    monkeypatch.setattr(pa, "update_line", lambda: None)
     monkeypatch.setattr(pa.time, "sleep", lambda s: None)
     net.hooks[("GET", "peers")] = reply if callable(reply) else lambda *a: net.reply(*reply)
     capsys.readouterr()
@@ -3267,8 +3269,100 @@ def test_requests_send_user_agent():
     assert seen == ["PushArmor-CLI/" + pa.VERSION]
 
 
-def test_api_error_426_says_update():
+def test_api_error_426_says_update(monkeypatch):
+    monkeypatch.setattr(pa, "update_line", lambda: None)
     assert pa.ApiError(426, "", {}).reason() == pa.TOO_OLD
+
+
+class _FakeFile:
+    def __init__(self, path):
+        self.path, self.name = path, os.path.basename(path)
+
+    def locate(self):
+        return self.path
+
+
+class _FakeDist:
+    def __init__(self, module, installer):
+        self.files, self.installer = [_FakeFile(module)], installer
+
+    def read_text(self, name):
+        return self.installer + "\n" if name == "INSTALLER" else None
+
+
+def _installed(monkeypatch, tmp_path, prefix, installer, site_dir=None):
+    """pusharmor.py installed by installer into prefix; the running file is that one."""
+    import importlib.metadata
+    import site
+    site_dir = site_dir or os.path.join(prefix, "lib", "site-packages")
+    os.makedirs(site_dir, exist_ok=True)
+    mod = os.path.join(site_dir, "pusharmor.py")
+    open(mod, "w").close()
+    monkeypatch.setattr(pa, "__file__", mod)
+    monkeypatch.setattr(sys, "prefix", prefix)
+    monkeypatch.setattr(sys, "executable", os.path.join(prefix, "bin", "python3"))
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(tmp_path / "usersite"))
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: _FakeDist(mod, installer))
+    monkeypatch.delenv("PIPX_HOME", raising=False)
+    monkeypatch.delenv("UV_TOOL_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # the home directory on Windows
+
+
+def test_too_old_pipx(monkeypatch, tmp_path):
+    _installed(monkeypatch, tmp_path, str(tmp_path / ".local" / "share" / "pipx" / "venvs" / "pusharmor"), "pip")
+    assert pa.too_old() == "This version of PushArmor is too old.\nUpdate it with: pipx upgrade pusharmor"
+
+
+def test_too_old_uv_tool(monkeypatch, tmp_path):
+    _installed(monkeypatch, tmp_path, str(tmp_path / ".local" / "share" / "uv" / "tools" / "pusharmor"), "uv")
+    assert pa.too_old() == "This version of PushArmor is too old.\nUpdate it with: uv tool upgrade pusharmor"
+
+
+def test_too_old_pip(monkeypatch, tmp_path):
+    prefix = str(tmp_path / "venv")
+    _installed(monkeypatch, tmp_path, prefix, "pip")
+    assert pa.too_old() == ("This version of PushArmor is too old.\nUpdate it with: "
+                            + os.path.join(prefix, "bin", "python3") + " -m pip install --upgrade pusharmor")
+
+
+def test_too_old_pip_user(monkeypatch, tmp_path):
+    prefix = str(tmp_path / "usr")
+    _installed(monkeypatch, tmp_path, prefix, "pip", site_dir=str(tmp_path / "usersite"))
+    assert pa.too_old() == ("This version of PushArmor is too old.\nUpdate it with: "
+                            + os.path.join(prefix, "bin", "python3") + " -m pip install --upgrade --user pusharmor")
+
+
+def test_too_old_single_file(monkeypatch, tmp_path):
+    import importlib.metadata
+
+    def missing(name):
+        raise importlib.metadata.PackageNotFoundError(name)
+    monkeypatch.setattr(importlib.metadata, "distribution", missing)
+    assert pa.too_old() == ("This version of PushArmor is too old.\n"
+                            "Download the new pusharmor.py from https://pusharmor.com/download")
+
+
+def test_too_old_dev_checkout_is_single_file(monkeypatch, tmp_path):
+    _installed(monkeypatch, tmp_path, str(tmp_path / "venv"), "pip")
+    monkeypatch.setattr(pa, "__file__", str(tmp_path / "checkout" / "pusharmor.py"))
+    assert pa.too_old() == ("This version of PushArmor is too old.\n"
+                            "Download the new pusharmor.py from https://pusharmor.com/download")
+
+
+@pytest.mark.parametrize("installer", ["conda", ""])
+def test_too_old_unknown_keeps_text(monkeypatch, tmp_path, installer):
+    _installed(monkeypatch, tmp_path, str(tmp_path / "venv"), installer)
+    assert pa.too_old() == pa.TOO_OLD
+
+
+def test_too_old_detection_error_keeps_text(monkeypatch):
+    import importlib.metadata
+
+    def boom(name):
+        raise RuntimeError("broken metadata")
+    monkeypatch.setattr(importlib.metadata, "distribution", boom)
+    assert pa.too_old() == pa.TOO_OLD
 
 
 def test_retry_schedule_1s_3s_injected_sleeper(monkeypatch):
