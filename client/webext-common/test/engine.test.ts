@@ -1887,11 +1887,11 @@ test("push issue: an offline PATCH sets nothing and arms no retry", async () => 
 
 test("push issue: a PATCH the relay server refuses is tried again at once, then at 30 s on Chrome, doubling up to 1 hour apart, and shows relay 1 hour after the first failure; success and wipe clear it", async () => {
   const { w, a, clock } = await setup();
-  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 8 });
+  w.inject.push({ match: /PATCH \/v1\/peers\//, status: 400, body: { error: "bad request" }, times: 9 });
   a.p.sub = null;
   await a.e.pushReconcile().catch(() => undefined);
-  for (const wait of [30_000, 60_000, 120_000, 240_000, 480_000, 960_000]) {
-    // the next try after these (1890 s in, +1920 s) would pass 1 hour: the issue shows instead
+  for (const wait of [30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_710_000]) {
+    // the last wait (1890 s in) is cut from 1920 s to 1710 s: the last try runs at 1 hour, then the issue shows
     assert.equal(a.p.alarms.get("pushretry"), clock.t + wait);
     assert.equal((await new Rpc(a.e).state()).pushIssue, null);
     clock.t += wait;

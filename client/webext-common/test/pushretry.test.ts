@@ -17,7 +17,7 @@ test("refused push updates from popup opens do not count toward the relay notice
   assert.equal((await new Rpc(a.e).state()).pushIssue, null);
   assert.equal(a.p.alarms.get("pushretry"), first); // later opens do not move the first retry
   clock.t = first;
-  for (const wait of [60_000, 120_000, 240_000, 480_000, 960_000]) {
+  for (const wait of [60_000, 120_000, 240_000, 480_000, 960_000, 1_710_000]) { // the last wait is cut so the last try runs at 1 hour
     a.p.alarms.delete("pushretry");
     await a.e.onPushRetryAlarm();
     assert.equal(a.p.alarms.get("pushretry"), clock.t + wait);

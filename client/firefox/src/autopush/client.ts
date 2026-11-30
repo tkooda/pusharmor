@@ -205,7 +205,8 @@ export class Autopush {
       this.connect(false);
       return;
     }
-    const wait = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.attempt - 1));
+    // the last retry runs at the give-up mark, not after it
+    const wait = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.attempt - 1), this.firstFail + GIVE_UP_AFTER_MS - t);
     this.attempt++;
     this.retryTimer = this.d.setTimer(() => this.connect(false), wait);
   }

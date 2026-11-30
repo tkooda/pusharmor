@@ -858,10 +858,11 @@ export class Engine {
       }
     } else {
       upd.reply_fail_at ??= now(this.p);
-      const within = now(this.p) - upd.reply_fail_at < REPLY_RETRY_FOR_MS;
+      const end = upd.reply_fail_at + REPLY_RETRY_FOR_MS; // the last resend runs at this time at the latest
+      const within = now(this.p) < end;
       if (res.notBefore) {
         upd.not_before = res.notBefore;
-        if (within) this.p.alarmAt("pair:" + from, res.notBefore);
+        if (within && res.notBefore <= end) this.p.alarmAt("pair:" + from, res.notBefore); // a server wait past the end: no more resends
       } else if (upd.unsent) {
         const n = upd.reply_tries ?? 0;
         upd.reply_tries = n + 1;
@@ -870,7 +871,8 @@ export class Engine {
           await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
           return this.doSendReply(from, false);
         }
-        if (within) this.p.alarmAt("pair:" + from, now(this.p) + this.retryWait(Math.max(n - 1, 0))); // a first failure not sent by itself (a tap, an open): the first wait
+        // a first failure not sent by itself (a tap, an open): the first wait; the last wait is cut to the end (Chrome runs it 30 s ahead at the soonest)
+        if (within) this.p.alarmAt("pair:" + from, Math.min(now(this.p) + this.retryWait(Math.max(n - 1, 0)), end));
       }
     }
     await this.p.storageLocal.set({ [pairKeyOf(from)]: upd });
@@ -1606,9 +1608,13 @@ export class Engine {
     }
     const n = (await this.db.updateMeta<number>("push_fail", (v) => Math.max(v ?? 0, 0) + 1)) ?? 1;
     const first = (await this.db.meta<number>("push_fail_at")) ?? now(this.p);
-    const wait = this.retryWait(n - 1);
-    if (now(this.p) + wait - first <= 3600_000) await this.pushRetryAt(wait);
-    else await this.db.setMeta("push_issue", "relay");
+    const t = now(this.p);
+    const end = first + 3600_000; // the last retry runs at this time at the latest
+    const self = await this.self();
+    const hint = self ? await this.api.hintLeftMs("/peers/" + self.id) : 0;
+    // a server wait is kept; one that ends after the hour, or a failure at the hour, shows the issue
+    if (t >= end || (hint > 0 && t + hint > end)) await this.db.setMeta("push_issue", "relay");
+    else await this.pushRetryAt(Math.min(this.retryWait(n - 1), end - t)); // the last wait is cut to the end
   }
 
   /**
