@@ -171,4 +171,14 @@ final class FirstPairTests: XCTestCase {
         }
         XCTAssertEqual(app.components(separatedBy: ".confirm(label(p))) { showOnMain(t, from: s) }").count, 3)
     }
+
+    /// A switch to another account ends the session before the new account's screen shows:
+    /// held errors of the account before do not show, and its requests' errors are dropped.
+    func testAccountSwitchEndsTheSession() throws {
+        let app = try source("App/AppModel.swift")
+        let start = try XCTUnwrap(app.range(of: "private func afterSwitch() async {"))
+        let end = try XCTUnwrap(app.range(of: "await route()", range: start.upperBound..<app.endIndex))
+        let body = app[start.upperBound..<end.lowerBound]
+        XCTAssertTrue(body.contains("endSession()"))
+    }
 }

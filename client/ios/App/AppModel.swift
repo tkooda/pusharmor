@@ -739,6 +739,8 @@ final class AppModel: ObservableObject {
     /// After a switch of the active account: its keys, its screen. Notifications of the
     /// account before go.
     private func afterSwitch() async {
+        // the account before: its session ends, so its held errors do not show
+        endSession()
         pendingKeys = nil
         requestToken = nil
         limitTicket = nil
