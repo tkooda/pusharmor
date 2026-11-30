@@ -80,4 +80,15 @@ class MigrationTest {
         }
         db.query("SELECT * FROM peers").use { c -> assertEquals(-1, c.getColumnIndex("version")) }
     }
+
+    @Test fun migrate12To13KeepsHistoryWithNoJson() {
+        helper.createDatabase("m13.db", 12).apply {
+            execSQL("INSERT INTO history (direction, peer_id, type, content, received_at, read, results, count, msg_id) VALUES ('RECEIVED', 'p', 'unknown', 'future', 5, 0, '{}', 1, 'abc')")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate("m13.db", 13, true, PaDatabase.MIGRATION_12_13)
+        db.query("SELECT type, content, msg_id, raw_json FROM history").use { c ->
+            c.moveToFirst(); assertEquals("unknown", c.getString(0)); assertEquals("future", c.getString(1)); assertEquals("abc", c.getString(2)); assertTrue(c.isNull(3))
+        }
+    }
 }

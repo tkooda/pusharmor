@@ -34,6 +34,22 @@ class RoomLocalStoreTest {
         db.close()
     }
 
+    @Test fun unknownRowJsonRoundTripsAndReplaceKeepsTheOtherColumns() {
+        val db = Room.inMemoryDatabaseBuilder(ctx, PaDatabase::class.java).allowMainThreadQueries().build()
+        val s = RoomLocalStore(db)
+        val id = s.insertHistory(HistoryRow(direction = Direction.RECEIVED, peerId = "p", type = HistoryRow.UNKNOWN, content = "future", n = 5,
+            pairingId = ByteArray(8), at = 1000, read = true, msgId = "abc", json = "{\"n\":5}"))
+        s.insertHistory(HistoryRow(direction = Direction.RECEIVED, peerId = "p", type = HistoryRow.UNKNOWN, content = "old", at = 1001))
+        db.dao().setDeletePending(id, "q", null)
+        assertEquals(listOf(id), s.unknownHistoryWithJson().map { it.id })
+        assertEquals("{\"n\":5}", s.unknownHistoryWithJson().single().json)
+        s.replaceHistory(HistoryRow(id = id, direction = Direction.RECEIVED, peerId = "x", type = "text", content = "hi", at = 9, msgId = "abc"))
+        val e = db.dao().history(id)!!
+        assertEquals(listOf("text", "hi", "abc", null, "p", 5L, 1000L, true, "q"), listOf(e.type, e.content, e.msgId, e.json, e.peerId, e.n, e.at, e.read, e.delReq))
+        assertTrue(s.unknownHistoryWithJson().isEmpty())
+        db.close()
+    }
+
     @Test fun cliPlatformAndListeningRoundTrip() {
         val s = RoomLocalStore(Room.inMemoryDatabaseBuilder(ctx, PaDatabase::class.java).allowMainThreadQueries().build())
         s.putPeer(Peer(id = "p", platform = "cli", listening = false))

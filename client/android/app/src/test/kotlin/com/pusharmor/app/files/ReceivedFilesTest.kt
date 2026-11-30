@@ -76,6 +76,23 @@ class ReceivedFilesTest {
         assertEquals(listOf("$id:big.mp4:any:true:90000000"), queued)
     }
 
+    @Test fun aFileRowReadAgainAfterAnUpdateNeverQueuesByItselfButATapDoes() = io {
+        g.settings.set(Settings.K.FILE_WIFI, 100_000_000L)
+        g.settings.set(Settings.K.FILE_MOBILE, 100_000_000L)
+        val id = row("a.pdf", 1000, now + 3600)
+        g.dao.replaceHistory(id, "file", g.dao.history(id)!!.content, null, "{\"n\":5,\"show\":true,\"file\":{}}")
+        files.catchUp()
+        files.catchUp()
+        assertTrue(queued.isEmpty())
+        assertTrue(store.keys().isEmpty())
+        files.download(g.dao.history(id)!!)
+        assertEquals(listOf("$id:a.pdf:any:true:1000"), queued)
+        // once tapped, the file follows the usual rules again
+        assertEquals(null, g.dao.history(id)!!.json)
+        files.catchUp()
+        assertEquals(2, queued.size)
+    }
+
     @Test fun deletedRowsDropTheirFiles() = io {
         val id = row("a.pdf", 10, now + 3600)
         store.put(ReceivedFiles.key(id), FileState(downloaded = true))

@@ -454,16 +454,16 @@ class ReceiveEngine(
             if (peer !== peer0) store.putPeer(peer)
             when (val e = a.effect) {
                 is Effect.Show -> {
-                    val hid = store.insertHistory(HistoryRow(direction = Direction.RECEIVED, peerId = a.peerId, type = e.content.type.key, content = e.content.value, n = a.n, pairingId = a.pairingId, at = now, msgId = a.body.msgId))
+                    val hid = store.insertHistory(contentRow(a.peerId, a.n, a.pairingId, a.body, e, now)!!)
                     after = { effects.showContent(hid, a.peerId, e.content) }
                 }
                 is Effect.ShowFile -> {
-                    val hid = store.insertHistory(HistoryRow(direction = Direction.RECEIVED, peerId = a.peerId, type = HistoryRow.FILE, content = e.file.toJson(), n = a.n, pairingId = a.pairingId, at = now, msgId = a.body.msgId))
+                    val hid = store.insertHistory(contentRow(a.peerId, a.n, a.pairingId, a.body, e, now)!!)
                     after = { effects.showFile(hid, a.peerId, e.file) }
                 }
                 is Effect.ShowUnknown -> {
                     // no notification: the row only says to update
-                    store.insertHistory(HistoryRow(direction = Direction.RECEIVED, peerId = a.peerId, type = HistoryRow.UNKNOWN, content = e.typeKey, n = a.n, pairingId = a.pairingId, at = now, msgId = a.body.msgId))
+                    store.insertHistory(contentRow(a.peerId, a.n, a.pairingId, a.body, e, now)!!)
                 }
                 is Effect.Drop -> {
                     store.insertHistory(HistoryRow(direction = Direction.RECEIVED, peerId = a.peerId, type = "unreadable", at = now, read = true))
@@ -505,6 +505,47 @@ class ReceiveEngine(
             }
         }
         return after
+    }
+
+    companion object {
+        /** The History row a received url / text / tel / file / unknown message stores; null for the other effects. */
+        fun contentRow(peerId: String?, n: Long?, pairingId: ByteArray?, body: MessageBody, e: Effect, at: Long): HistoryRow? {
+            fun row(type: String, content: String, json: String? = null) =
+                HistoryRow(direction = Direction.RECEIVED, peerId = peerId, type = type, content = content, n = n, pairingId = pairingId, at = at, msgId = body.msgId, json = json)
+            return when (e) {
+                is Effect.Show -> row(e.content.type.key, e.content.value)
+                is Effect.ShowFile -> row(HistoryRow.FILE, e.file.toJson())
+                is Effect.ShowUnknown -> row(HistoryRow.UNKNOWN, e.typeKey, e.json)
+                else -> null
+            }
+        }
+
+        /**
+         * After an app update: each unknown row whose kept JSON this version now reads as a url / text / tel / file
+         * becomes the row a receive of it stores, in place (same id, time, device, direction and read state), with no
+         * notice, download or message. A file row keeps its JSON as the mark that it never downloads by itself (a tap on
+         * Download clears it). Rows still unknown, or with no JSON, stay as they are. Returns the rows changed.
+         */
+        fun reparseUnknown(store: LocalStore): Int = store.tx {
+            var changed = 0
+            for (old in store.unknownHistoryWithJson()) {
+                val body = InnerMessage.parseJsonOrUnknown((old.json ?: continue).toByteArray(Charsets.UTF_8))?.body ?: continue
+                val e = Receive.contentEffect(body)
+                if (e !is Effect.Show && e !is Effect.ShowFile) continue
+                val row = contentRow(old.peerId, old.n, old.pairingId, body, e, old.at)!!
+                store.replaceHistory(row.copy(id = old.id, direction = old.direction, read = old.read, json = if (e is Effect.ShowFile) old.json else null))
+                changed++
+            }
+            changed
+        }
+
+        /** Runs [reparseUnknown] once when [version] is not the last-run version from [lastRun], then saves it. */
+        fun reparseOnVersionChange(store: LocalStore, version: String, lastRun: () -> String?, saveLastRun: (String) -> Unit): Boolean {
+            if (lastRun() == version) return false
+            reparseUnknown(store)
+            saveLastRun(version)
+            return true
+        }
     }
 }
 

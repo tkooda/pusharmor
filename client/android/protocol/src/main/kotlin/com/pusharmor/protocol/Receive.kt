@@ -20,7 +20,7 @@ sealed class Effect {
     data class Show(val content: ShownContent) : Effect()
 
     /** Content of a type this version does not know: a History row with no notification. */
-    data class ShowUnknown(val typeKey: String) : Effect()
+    data class ShowUnknown(val typeKey: String, val json: String? = null) : Effect()
 
     /** A received file: a History row and a notification; the app downloads it per its auto-download rules. */
     data class ShowFile(val file: FileValue) : Effect()
@@ -103,19 +103,8 @@ object Receive {
     fun accept(ok: OpenResult.Ok, peer: Peer, ownId: String): Effect {
         val approved = peer.approved && !peer.deniedByMe
         return when (val b = ok.body) {
-            is MessageBody.Url, is MessageBody.Text, is MessageBody.Tel -> {
-                if (!approved) return Effect.Drop("not approved")
-                val (type, value) = when (b) {
-                    is MessageBody.Url -> ContentType.URL to b.value
-                    is MessageBody.Text -> ContentType.TEXT to b.value
-                    is MessageBody.Tel -> ContentType.TEL to b.value
-                    else -> error("unreachable")
-                }
-                if (SizeCap.utf8Size(value) > SizeCap.RECEIVE_MAX_BYTES) return Effect.Drop("too large")
-                val shownValue = if (type == ContentType.TEL) Phone.normalize(value).takeIf { Phone.isPhone(value) } ?: value else value
-                val parsed = if (type == ContentType.URL) UrlCheck.parse(value) else null
-                Effect.Show(ShownContent(type, shownValue, parsed?.href, parsed?.host))
-            }
+            is MessageBody.Url, is MessageBody.Text, is MessageBody.Tel, is MessageBody.Unknown, is MessageBody.File ->
+                if (!approved) Effect.Drop("not approved") else contentEffect(b)!!
             is MessageBody.Approve -> {
                 if (peer.deniedByMe) return Effect.Drop("denied by me")
                 val e = b.entry
@@ -142,9 +131,28 @@ object Receive {
             }
             MessageBody.Deny -> if (!approved) Effect.Drop("not approved") else Effect.Deny
             is MessageBody.Del -> if (!approved) Effect.Drop("not approved") else Effect.Del(b.ids)
-            is MessageBody.Unknown -> if (!approved) Effect.Drop("not approved") else Effect.ShowUnknown(b.typeKey)
-            is MessageBody.File -> if (!approved) Effect.Drop("not approved") else Effect.ShowFile(b.value)
         }
+    }
+
+    /** Effect of a url / text / tel / file / unknown [b] from an approved peer; null for the other types. */
+    fun contentEffect(b: MessageBody): Effect? = when (b) {
+        is MessageBody.Url, is MessageBody.Text, is MessageBody.Tel -> {
+            val (type, value) = when (b) {
+                is MessageBody.Url -> ContentType.URL to b.value
+                is MessageBody.Text -> ContentType.TEXT to b.value
+                is MessageBody.Tel -> ContentType.TEL to b.value
+                else -> error("unreachable")
+            }
+            if (SizeCap.utf8Size(value) > SizeCap.RECEIVE_MAX_BYTES) Effect.Drop("too large")
+            else {
+                val shownValue = if (type == ContentType.TEL) Phone.normalize(value).takeIf { Phone.isPhone(value) } ?: value else value
+                val parsed = if (type == ContentType.URL) UrlCheck.parse(value) else null
+                Effect.Show(ShownContent(type, shownValue, parsed?.href, parsed?.host))
+            }
+        }
+        is MessageBody.Unknown -> Effect.ShowUnknown(b.typeKey, b.json)
+        is MessageBody.File -> Effect.ShowFile(b.value)
+        else -> null
     }
 
     /** approve / rename: entry n equals the message n and the entry verifies (checked before the replay window). */

@@ -65,6 +65,11 @@ data class HistoryRow(
     val count: Int = 1,
     /** Message id of a url / text / tel (sent or received); null on old messages and events. */
     val msgId: String? = null,
+    /**
+     * [UNKNOWN] rows: the full decrypted message JSON, read again after an app update. A received [FILE] row made from
+     * one keeps it: that file never downloads by itself. Null on old rows and other types.
+     */
+    val json: String? = null,
 ) {
     companion object {
         /** Row type of a received message whose type this version does not know. */
@@ -113,6 +118,12 @@ interface LocalStore {
 
     fun historyIdFor(peerId: String, pairingId: ByteArray, n: Long): Long?
     fun insertHistory(row: HistoryRow): Long
+
+    /** [HistoryRow.UNKNOWN] rows that kept their message JSON. */
+    fun unknownHistoryWithJson(): List<HistoryRow>
+
+    /** Rewrites type, content, message id and JSON of the History row [row].id; its other columns stay as they are. */
+    fun replaceHistory(row: HistoryRow)
 
     /** Deletes the History rows (in or out) whose message id is in [msgIds]; returns their row ids. */
     fun deleteHistoryByMsgIds(msgIds: List<String>): List<Long>

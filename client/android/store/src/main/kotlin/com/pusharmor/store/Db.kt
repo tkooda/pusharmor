@@ -127,6 +127,11 @@ data class HistoryEntity(
     @ColumnInfo(name = "del_req") val delReq: String? = null,
     /** The device ids of [delReq] whose push service took the delete, comma separated; null when none. */
     @ColumnInfo(name = "del_ok") val delOk: String? = null,
+    /**
+     * Unknown rows: the full decrypted message JSON, read again after an app update. A received file row made from one
+     * keeps it: that file never downloads by itself. Null on old rows and other types.
+     */
+    @ColumnInfo(name = "raw_json") val json: String? = null,
 )
 
 /** App security state by key (signed out, removal check, old id, push registration); the app's Settings owns the keys. */
@@ -194,6 +199,10 @@ interface PaDao {
     @Query("DELETE FROM history WHERE received_at < :before") fun purgeHistory(before: Long)
     @Query("DELETE FROM history") fun deleteAllHistory()
     @Query("DELETE FROM history WHERE id IN (:ids)") fun deleteHistory(ids: List<Long>)
+    @Query("SELECT * FROM history WHERE type = 'unknown' AND raw_json IS NOT NULL") fun unknownHistoryWithJson(): List<HistoryEntity>
+    @Query("UPDATE history SET type = :type, content = :content, msg_id = :msgId, raw_json = :json WHERE id = :id")
+    fun replaceHistory(id: Long, type: String, content: String?, msgId: String?, json: String?)
+    @Query("UPDATE history SET raw_json = NULL WHERE id = :id") fun clearHistoryJson(id: Long)
     @Query("SELECT id FROM history WHERE msg_id IN (:msgIds)") fun historyIdsByMsgIds(msgIds: List<String>): List<Long>
     @Query("SELECT * FROM history WHERE id IN (:ids)") fun historyRows(ids: List<Long>): List<HistoryEntity>
     /** File rows, newest first. */
@@ -213,7 +222,7 @@ interface PaDao {
 
 @Database(
     entities = [SelfEntity::class, PeerEntity::class, PairingEntity::class, CapEntity::class, ReplayEntity::class, AllowEntity::class, HistoryEntity::class, StateEntity::class],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class PaDatabase : RoomDatabase() {
@@ -271,6 +280,13 @@ abstract class PaDatabase : RoomDatabase() {
             }
         }
 
+        /** 12 -> 13: history.raw_json, the message JSON of a row of a type this version does not know (null: none). */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `history` ADD COLUMN `raw_json` TEXT")
+            }
+        }
+
         /**
          * [onCreate] runs when the file is made new: first start, or after a confirmed [deleteCorrupt]. A corrupt
          * file is kept: SQLite hands it to [onCorrupt] instead of deleting it, and the call that met it throws.
@@ -278,7 +294,7 @@ abstract class PaDatabase : RoomDatabase() {
         fun open(context: Context, name: String? = NAME, multiInstance: Boolean = true, onCorrupt: (SupportSQLiteDatabase) -> Unit = {}, onCreate: () -> Unit = {}): PaDatabase {
             val b = if (name == null) Room.inMemoryDatabaseBuilder(context, PaDatabase::class.java)
             else Room.databaseBuilder(context, PaDatabase::class.java, name).let { if (multiInstance) it.enableMultiInstanceInvalidation() else it }
-            return b.addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+            return b.addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                 .openHelperFactory(KeepCorruptFactory(onCorrupt))
                 .addCallback(object : RoomDatabase.Callback() { override fun onCreate(db: SupportSQLiteDatabase) = onCreate() }).build()
         }

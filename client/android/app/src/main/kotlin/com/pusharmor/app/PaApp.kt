@@ -61,6 +61,14 @@ open class PaApp : Application() {
         inBackground { try { com.pusharmor.app.ui.FileModel.sweepCopies(cacheDir, started) } catch (e: Exception) { } }
         // a Direct Share file send the app closed during: its error notification and failed History row
         inBackground { try { com.pusharmor.app.files.DirectSendService.reportLeft(graph, started) } catch (e: Exception) { } }
+        // first start of a new app version: unknown History rows it can now read become normal rows, with no notice (a failure tries again next start)
+        inBackground {
+            try {
+                ReceiveEngine.reparseOnVersionChange(graph.store, BuildConfig.VERSION_NAME, { graph.settings.get(Settings.K.LAST_RUN_VERSION) }) {
+                    graph.settings.set(Settings.K.LAST_RUN_VERSION, it)
+                }
+            } catch (e: Exception) { }
+        }
     }
 }
 

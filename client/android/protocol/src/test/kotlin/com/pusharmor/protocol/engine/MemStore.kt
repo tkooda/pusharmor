@@ -47,6 +47,11 @@ class MemStore(var name: String = "This device") : LocalStore {
         history.add(row.copy(id = id))
         id
     }
+    override fun unknownHistoryWithJson() = synchronized(lock) { history.filter { it.type == HistoryRow.UNKNOWN && it.json != null } }
+    override fun replaceHistory(row: HistoryRow) = synchronized(lock) {
+        val i = history.indexOfFirst { it.id == row.id }
+        if (i >= 0) history[i] = history[i].copy(type = row.type, content = row.content, msgId = row.msgId, json = row.json)
+    }
     override fun deleteHistoryByMsgIds(msgIds: List<String>): List<Long> = synchronized(lock) {
         history.filter { it.msgId != null && it.msgId in msgIds }.map { it.id }.also { ids -> history.removeAll { it.id in ids } }
     }

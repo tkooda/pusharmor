@@ -48,7 +48,12 @@ sealed class MessageBody {
      * A message marked "show" of a type or format version ([newer]) this version does not know, with its type key
      * ("" when none) and message id (null when none or not valid); never sent.
      */
-    data class Unknown(val typeKey: String, val id: String?, val newer: Boolean = false) : MessageBody() { override val key = typeKey }
+    data class Unknown(val typeKey: String, val id: String?, val newer: Boolean = false) : MessageBody() {
+        override val key = typeKey
+        /** The full decrypted message JSON, kept on its History row so a later version can read it again; not part of equality. */
+        var json: String? = null
+            internal set
+    }
 
     /** Message id of a url / text / tel / file / unknown content; null for controls and old messages. */
     val msgId: String? get() = when (this) { is Url -> id; is Text -> id; is Tel -> id; is File -> id; is Unknown -> id; else -> null }
@@ -283,7 +288,7 @@ object InnerMessage {
         fun unknown(newer: Boolean): Parsed {
             if (!show) return Parsed(n, null, newer)
             val key = obj.fields.keys.firstOrNull { it != "v" && it != "n" && it != "id" && it != "show" } ?: ""
-            return Parsed(n, MessageBody.Unknown(key, idOf(obj), newer), newer)
+            return Parsed(n, MessageBody.Unknown(key, idOf(obj), newer).also { it.json = text }, newer)
         }
         if (version > 1) return unknown(newer = true)
         val k = TYPE_ORDER.firstOrNull { it in obj.fields } ?: return unknown(newer = false)

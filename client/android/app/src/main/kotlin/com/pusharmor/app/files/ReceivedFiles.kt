@@ -67,6 +67,8 @@ class ReceivedFiles(
         sweep(rows.map { key(it.id) }.toSet())
         for (h in rows) {
             if (h.direction != "RECEIVED") continue
+            // a file row read again after an app update (it kept its JSON) never downloads by itself
+            if (h.json != null) continue
             val f = fileOf(h) ?: continue
             val s = store.state(key(h.id))
             if (s.downloaded || s.code != null || s.memoryError || s.plain != null) continue
@@ -77,6 +79,7 @@ class ReceivedFiles(
     /** A tap on Download: one GET at once on any network, even after expires. */
     fun download(h: HistoryEntity) {
         val f = fileOf(h) ?: return
+        if (h.json != null) dao.clearHistoryJson(h.id)
         enqueue(key(h.id), f, FileUi.receivedName(f.name, h.at), false, true)
     }
 
