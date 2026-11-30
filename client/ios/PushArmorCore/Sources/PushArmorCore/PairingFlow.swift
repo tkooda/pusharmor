@@ -250,7 +250,7 @@ extension Core {
             }
             try store.savePairing(cur)
         }
-        if res != .sent && !nse { startReplyRetry(e.peerId) }
+        if res != .sent && !nse { startReplyRetry(e.peerId, last: res) }
         return res
     }
 
@@ -258,7 +258,9 @@ extension Core {
     /// 10 s, 20 s, ... (BackgroundRetry), or at not_before when the relay server set one. Stops on
     /// "sent", when the entry is gone or no longer authorized and unsent, or about an hour after
     /// the reply's first send (replyRetryFor); the last resend runs at that mark. A new entry for the same peer is sent by the same task.
-    func startReplyRetry(_ peer: PeerId) {
+    /// Giving up at the mark, or on a server wait that ends past it, calls onReplyGaveUp with the failure that ended it
+    /// (`last`: the failed send that started the task, then each failed resend).
+    func startReplyRetry(_ peer: PeerId, last first: PairSendResult) {
         replyRetryLock.lock()
         let started = replyRetrying.insert(peer).inserted
         replyRetryLock.unlock()
@@ -270,22 +272,25 @@ extension Core {
                 replyRetryLock.unlock()
             }
             var tries = 0
+            var last = first
             while true {
                 guard let e = try? store.pairing(peer), e.role == .x, e.authorized, e.unsent else { return }
                 let now = clock()
                 let deadline = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor
                 let wait: Int64
                 if now < e.notBefore {
-                    guard e.notBefore <= deadline else { return }
+                    guard e.notBefore <= deadline else { onReplyGaveUp?(peer, .rateLimited(e.notBefore)); return }
                     wait = e.notBefore - now
                 } else {
-                    guard now < deadline else { return }
+                    guard now < deadline else { onReplyGaveUp?(peer, last); return }
                     wait = min(BackgroundRetry.wait(tries), deadline - now)
                     tries += 1
                 }
                 if wait > 0 { await replyRetrySleep(Double(wait)) }
                 guard let cur = try? store.pairing(peer), cur.role == .x, cur.authorized, cur.unsent else { return }
-                if await sendReply(cur) == .sent { return }
+                let res = await sendReply(cur)
+                if res == .sent { return }
+                last = res
             }
         }
     }

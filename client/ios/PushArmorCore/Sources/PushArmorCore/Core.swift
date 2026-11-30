@@ -61,6 +61,8 @@ public final class Core: @unchecked Sendable {
     /// Peers with a reply resend task running (one per peer).
     let replyRetryLock = NSLock()
     var replyRetrying: Set<PeerId> = []
+    /// Automatic reply resends gave up: the peer and the failure that ended them (the app shows the pairing error).
+    public var onReplyGaveUp: (@Sendable (PeerId, PairSendResult) -> Void)?
 
     public init(store: Store, api: APIClient, keys: DeviceKeys, hooks: PlatformHooks? = nil,
                 clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }) {

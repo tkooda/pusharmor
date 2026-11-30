@@ -1404,6 +1404,72 @@ final class StateMachineTests: XCTestCase {
         }
     }
 
+    final class GaveUpLog: @unchecked Sendable {
+        let lock = NSLock()
+        var all: [(PeerId, PairSendResult)] = []
+        func add(_ p: PeerId, _ r: PairSendResult) { lock.lock(); all.append((p, r)); lock.unlock() }
+    }
+
+    /// Resends that stop at the 1 hour mark report the last failure, shown as the pairing error;
+    /// the request stays prompted and unsent, so Reply still sends it.
+    func testUnsentAutoReplyGiveUpAtTheHourMarkShowsPairingError() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let gaveUp = GaveUpLog()
+        x.core.replyRetrySleep = { c.now += Int64($0) }
+        x.core.onReplyGaveUp = { gaveUp.add($0, $1) }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<60 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        XCTAssertEqual(gaveUp.all.count, 1)
+        XCTAssertEqual(gaveUp.all.first?.0, n.id)
+        XCTAssertEqual(gaveUp.all.first?.1, .result("failed"))
+        XCTAssertEqual(gaveUp.all.first.flatMap { Core.pairAgainToast(.success($0.1), name: "Ndev") },
+                       "Unable to pair with \"Ndev\".\nIt has not finished turning on notifications. Open PushArmor on it.")
+        let e = try x.core.store.pairing(n.id)!
+        XCTAssertTrue(e.unsent)
+        XCTAssertEqual(e.state, .prompted)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+    }
+
+    /// A server wait that ends past the 1 hour mark gives up at once with that wait, shown as the pairing error.
+    func testUnsentAutoReplyServerWaitPastTheHourMarkShowsPairingError() async throws {
+        let n = try dev("Ndev"), x = try dev("Xdev")
+        await n.core.fetchPeers(force: true)
+        await x.core.fetchPeers(force: true)
+        let c = clock!
+        let log = ReplyRetryLog()
+        let gaveUp = GaveUpLog()
+        x.core.onReplyGaveUp = { gaveUp.add($0, $1) }
+        x.core.replyRetrySleep = { d in
+            c.now += Int64(d)
+            log.add(c.now)
+            if log.at.count == 1, var e = try? x.core.store.pairing(n.id) {   // the server sets a wait past the mark
+                e.notBefore = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor + 10
+                try? x.core.store.savePairing(e)
+            }
+        }
+        _ = try await n.core.startPair(x.id)
+        let commit = w.take(x.id)[0]
+        for _ in 0..<10 { w.script("POST", "/v1/pair/", 200, "{\"r\":\"failed\"}") }
+        _ = await x.core.receive(commit, mode: .drain)
+        try await waitReplyRetryEnd(x)
+        let e = try x.core.store.pairing(n.id)!
+        let until = (e.waitFrom ?? e.startedAt) + Core.replyRetryFor + 10
+        XCTAssertEqual(gaveUp.all.count, 1)
+        XCTAssertEqual(gaveUp.all.first?.0, n.id)
+        XCTAssertEqual(gaveUp.all.first?.1, .rateLimited(until))
+        XCTAssertEqual(gaveUp.all.first.flatMap { Core.pairAgainToast(.success($0.1), name: "Ndev", now: until - 120) },
+                       "Unable to pair with \"Ndev\".\nToo many tries. Try again in 2 minutes.")
+        XCTAssertTrue(e.unsent)
+        XCTAssertEqual(e.state, .prompted)
+        w.lock.lock(); w.scripted.removeAll(); w.lock.unlock()
+    }
+
     /// N committed, then X replied: plain waiting until 2 minutes pass with no answer, then the
     /// no-reply error, also after a reload. Automatic resends keep the window; Try again
     /// re-sends at once (no 60 s gate) and starts a new window.

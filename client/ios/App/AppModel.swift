@@ -111,7 +111,11 @@ final class AppModel: ObservableObject {
     }
 
     let env = AppEnvironment.shared
-    private(set) var core: Core?
+    private(set) var core: Core? {
+        didSet {
+            core?.onReplyGaveUp = { [weak self] peer, r in Task { @MainActor in self?.replyGaveUp(peer, r) } }
+        }
+    }
     private(set) var store: Store?
     var pushInfo: PushInfo?
     private var limitTicket: (ticket: String, at: Date)?
@@ -921,6 +925,12 @@ final class AppModel: ObservableObject {
         guard startTryAgainGrey(p.id.text) else { return }
         if let r = await core?.tryAgain(p.id), let t = Core.pairAgainToast(.success(r), name: label(p)) { toast = t }
         reload()
+    }
+    /// Automatic reply resends gave up: the pairing error, with the failure that ended them.
+    private func replyGaveUp(_ peer: PeerId, _ r: PairSendResult) {
+        guard phase == .main, let p = peers.first(where: { $0.id == peer }),
+              let t = Core.pairAgainToast(.success(r), name: label(p)) else { return }
+        toast = t
     }
     /// Reply: one run per device at a time, so a double tap sends one pair message.
     func reply(_ p: Peer) async {
