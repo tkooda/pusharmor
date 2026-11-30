@@ -107,32 +107,41 @@ class FileTest {
         assertEquals("3 days", FileRules.fileWait(2 * 86400 + 1))
     }
 
-    /** Five automatic attempts; each run counts when it starts, a run ended by itself stays counted. */
-    @Test fun attemptsCapAtFive() {
+    /** Attempts stop by time: any number of failures within an hour of the first, none an hour or more after it. */
+    @Test fun attemptsGiveUpAnHourAfterTheFirstFailure() {
         var a = Attempts()
-        repeat(5) { a = a.start(0)!!.end() }
-        assertEquals(5, a.used)
-        assertNull(a.start(0))
+        val t0 = 1_000_000L
+        repeat(20) { i -> a = a.start(0, t0 + i)!!.failed(t0 + i) }
+        assertEquals(20, a.used)
+        assertEquals(t0, a.failAt)
+        assertEquals(21, a.start(0, t0 + FileRules.DOWNLOAD_GIVE_UP_SEC - 1)!!.used)
+        assertNull(a.start(0, t0 + FileRules.DOWNLOAD_GIVE_UP_SEC))
+        // a run that ends by itself keeps the first failure
+        assertEquals(t0, a.start(0, t0 + 5)!!.end().failAt)
+        assertEquals(0, Attempts().start(0, t0)!!.end().failAt)
     }
 
-    /** A system stop that gained bytes does not count; one that gained none does. */
+    /** A system stop that gained bytes does not count and is no failure; one that gained none is both. */
     @Test fun systemStopWithBytesDoesNotCount() {
         var a = Attempts()
-        repeat(10) { i -> a = a.start(i * 100L)!!.stopped(i * 100L + 50) }
+        repeat(10) { i -> a = a.start(i * 100L, 5)!!.stopped(i * 100L + 50, 5) }
         assertEquals(0, a.used)
-        a = a.start(1000)!!.stopped(1000)
+        assertEquals(0, a.failAt)
+        a = a.start(1000, 7)!!.stopped(1000, 7)
         assertEquals(1, a.used)
+        assertEquals(7, a.failAt)
     }
 
-    /** A killed process leaves its run open: the next start takes it back when it gained bytes, else keeps it. */
+    /** A killed process leaves its run open: the next start takes it back when it gained bytes, else keeps it as a failure. */
     @Test fun killedRunSettlesAtNextStart() {
-        val open = Attempts().start(0)!!.end().start(10)!!
+        val open = Attempts().start(0, 1)!!.end().start(10, 1)!!
         assertEquals(2, open.used)
-        assertEquals(2, open.start(500)!!.used) // gained: the open run is taken back, the new one counts
-        assertEquals(3, open.start(10)!!.used) // no bytes: both count
-        assertEquals(4, Attempts(4, 10).start(500)!!.used)
-        assertEquals(5, Attempts(5, 10).start(500)!!.used)
-        assertNull(Attempts(5, 10).start(10))
+        assertEquals(2, open.start(500, 2)!!.used) // gained: the open run is taken back, the new one counts
+        assertEquals(0, open.start(500, 2)!!.failAt)
+        assertEquals(3, open.start(10, 2)!!.used) // no bytes: both count
+        assertEquals(2, open.start(10, 2)!!.failAt)
+        assertEquals(5, Attempts(5, 10).start(500, 2)!!.used)
+        assertNull(Attempts(5, 10, 1).start(10, 1 + FileRules.DOWNLOAD_GIVE_UP_SEC))
     }
 
     @Test fun memoryMark() {

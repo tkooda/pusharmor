@@ -4,7 +4,7 @@ import com.pusharmor.crypto.FileCrypt
 
 /**
  * File transfer rules: the auto-download decision, the upload and download status table, the free-storage
- * check, and the count of automatic download attempts. Pure functions only.
+ * check, and the automatic download attempts. Pure functions only.
  */
 object FileRules {
     /** Auto-download picker limits in bytes: Off, Up to 10 MB, 25 MB, 50 MB, 100 MB. */
@@ -14,8 +14,8 @@ object FileRules {
     /** Bytes kept free beyond 2 x the file size before a download starts. */
     const val FREE_MARGIN = 10_000_000L
 
-    /** Automatic download attempts per file. */
-    const val DOWNLOAD_TRIES = 5
+    /** Automatic download attempts of a file stop once this long (seconds) has passed since its first failure. */
+    const val DOWNLOAD_GIVE_UP_SEC = 3600L
 
     /** An upload and at most 2 automatic retries of the same send. */
     const val UPLOAD_TRIES = 3
@@ -92,21 +92,26 @@ object FileRules {
 
     /**
      * Automatic download attempts of one file, kept across job runs. [used]: attempts counted; [openAt]: bytes
-     * stored when the current run started, -1 when no run is open. A run is counted when it starts, so a killed
-     * process cannot lose the count; a run that the system stopped after it gained bytes is not counted.
+     * stored when the current run started, -1 when no run is open; [failAt]: Unix seconds of the first failure,
+     * 0 = none. A run is counted when it starts, so a killed process cannot lose the count; a run that the system
+     * stopped after it gained bytes is not counted. A run that failed, or was stopped or killed with no bytes
+     * gained, is a failure; no run starts by itself [DOWNLOAD_GIVE_UP_SEC] or more after the first one.
      */
-    data class Attempts(val used: Int = 0, val openAt: Long = -1) {
-        /** A run starts with [have] bytes stored. null: the automatic attempts are used up. */
-        fun start(have: Long): Attempts? {
-            val u = settled(have)
-            return if (u >= DOWNLOAD_TRIES) null else Attempts(u + 1, have)
+    data class Attempts(val used: Int = 0, val openAt: Long = -1, val failAt: Long = 0) {
+        /** A run starts at [now] with [have] bytes stored. null: the automatic attempts are used up. */
+        fun start(have: Long, now: Long): Attempts? {
+            val fa = if (openAt >= 0 && have <= openAt) failed(now).failAt else failAt
+            return if (fa > 0 && now - fa >= DOWNLOAD_GIVE_UP_SEC) null else Attempts(settled(have) + 1, have, fa)
         }
 
-        /** The run ended by itself (done, a final error, or an error to retry): it counts. */
-        fun end(): Attempts = Attempts(used, -1)
+        /** The run ended by itself (done or a final error): it counts. */
+        fun end(): Attempts = Attempts(used, -1, failAt)
 
-        /** The system stopped the run with [have] bytes stored: it counts only when it gained no bytes. */
-        fun stopped(have: Long): Attempts = Attempts(settled(have), -1)
+        /** The run ended with an error to retry at [now]: it counts and is a failure. */
+        fun failed(now: Long): Attempts = Attempts(used, -1, if (failAt > 0) failAt else now)
+
+        /** The system stopped the run at [now] with [have] bytes stored: it counts, and is a failure, only when it gained no bytes. */
+        fun stopped(have: Long, now: Long): Attempts = if (openAt >= 0 && have <= openAt) failed(now) else Attempts(settled(have), -1, failAt)
 
         /** [used] after an open run (a stop, or a process that was killed) that gained bytes is taken back. */
         private fun settled(have: Long): Int = if (openAt >= 0 && have > openAt) used - 1 else used

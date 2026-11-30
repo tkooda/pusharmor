@@ -11,8 +11,8 @@ import java.io.File
 
 /**
  * One run of the download job of a received file. The job checks file.expires at each start (WorkManager has
- * no deadline), counts automatic attempts across runs (at most [FileRules.DOWNLOAD_TRIES]; a system stop that
- * gained bytes does not count), checks free space (2 x size + margin), resumes the blob with Range, and checks
+ * no deadline), counts automatic attempts across runs (none starts [FileRules.DOWNLOAD_GIVE_UP_SEC] or more after
+ * the first failure; a system stop that gained bytes is not a failure), checks free space (2 x size + margin), resumes the blob with Range, and checks
  * size and sha256 right after the last byte, with one re-download on a mismatch.
  */
 class FileDownload(
@@ -51,7 +51,7 @@ class FileDownload(
             if (nowSec() >= f.expires) return final(key, s, FinalCode.EXPIRED, "Expired")
         }
         val blob = store.blob(key)
-        val next = s.attempts.start(blob.length()) ?: return final(key, s, FinalCode.FAILED, FileRules.DOWNLOAD_FAILED)
+        val next = s.attempts.start(blob.length(), nowSec()) ?: return final(key, s, FinalCode.FAILED, FileRules.DOWNLOAD_FAILED)
         s = s.copy(attempts = next)
         store.put(key, s)
         // 2 x size + margin in all; the bytes already stored need no new space
@@ -60,11 +60,11 @@ class FileDownload(
             while (true) {
                 val r = fetch(f, name, blob, stopped)
                 if (r == Fetch.Stopped) {
-                    store.put(key, s.copy(attempts = s.attempts.stopped(blob.length())))
+                    store.put(key, s.copy(attempts = s.attempts.stopped(blob.length(), nowSec())))
                     return Run.Stopped
                 }
                 if (r is Fetch.Retry) {
-                    store.put(key, s.copy(attempts = s.attempts.end()))
+                    store.put(key, s.copy(attempts = s.attempts.failed(nowSec())))
                     return Run.Retry(r.wait)
                 }
                 if (r == Fetch.Done && blob.length() == f.size + FileCrypt.BLOB_OVERHEAD && blob.inputStream().use { FileCrypt.sha256(it) } == f.sha256) {

@@ -83,7 +83,7 @@ class FileStore(
         try { f.inputStream().use { p.load(it) } } catch (e: IOException) { return FileState() }
         fun long(k: String, d: Long) = p.getProperty(k)?.toLongOrNull() ?: d
         return FileState(
-            Attempts(long("used", 0).toInt(), long("openAt", -1)),
+            Attempts(long("used", 0).toInt(), long("openAt", -1), long("failAt", 0)),
             p.getProperty("redownloaded") == "1",
             p.getProperty("downloaded") == "1",
             p.getProperty("code")?.let { c -> FinalCode.entries.firstOrNull { it.name == c } },
@@ -101,6 +101,7 @@ class FileStore(
         val p = Properties()
         p["used"] = s.attempts.used.toString()
         p["openAt"] = s.attempts.openAt.toString()
+        if (s.attempts.failAt > 0) p["failAt"] = s.attempts.failAt.toString()
         if (s.redownloaded) p["redownloaded"] = "1"
         if (s.downloaded) p["downloaded"] = "1"
         s.code?.let { p["code"] = it.name }

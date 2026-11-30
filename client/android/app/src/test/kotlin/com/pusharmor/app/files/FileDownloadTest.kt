@@ -61,17 +61,46 @@ class FileDownloadTest {
         assertEquals(FileDownload.Run.Done, run(manual = true))
     }
 
-    @Test fun fiveAutomaticAttemptsThenDownloadFailed() {
-        repeat(5) { steps += { Fetch.Retry(null) }; assertEquals(FileDownload.Run.Retry(null), run()) }
-        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), run())
-        assertEquals(5, calls)
-        // the same row until a tap: a tap starts the count again
-        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), run())
+    /** Background attempts give up by time: still tried after many failures within the hour, then Download failed. */
+    @Test fun attemptsStopAnHourAfterTheFirstFailure() {
+        val far = f.copy(expires = clockMs / 1000 + 86400)
+        val start = clockMs
+        // the job's schedule: one inline retry, then 10 s doubling
+        var wait = 0L
+        while (clockMs - start + wait * 1000 < 3_600_000) {
+            clockMs += wait * 1000
+            steps += { Fetch.Retry(null) }
+            assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf"))
+            wait = if (wait == 0L) FileWork.RETRY_START_SEC else wait * 2
+        }
+        assertTrue(calls > 5) // past the old count of five
+        clockMs = start + 3_600_000
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+        val n = calls
+        // the same row until a tap: a tap starts again
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+        assertEquals(n, calls)
         steps += whole()
-        assertEquals(FileDownload.Run.Done, run(manual = true))
+        store.markManual("k1")
+        assertEquals(FileDownload.Run.Done, dl.run("k1", far, "a.pdf"))
     }
 
-    /** Only the first failed attempt with no retry_after is tried again at once; the count of five stays. */
+    /** The first failure time is kept in the file's folder, so it holds across job runs and app restarts. */
+    @Test fun firstFailureTimeIsPersisted() {
+        val far = f.copy(expires = clockMs / 1000 + 86400)
+        val t0 = clockMs / 1000
+        steps += { Fetch.Retry(30) }
+        assertEquals(FileDownload.Run.Retry(30), dl.run("k1", far, "a.pdf"))
+        assertEquals(t0, FileStore(root, { clockMs }, { free }).state("k1").attempts.failAt)
+        clockMs += 3_599_000
+        steps += { Fetch.Retry(null) }
+        assertEquals(FileDownload.Run.Retry(null), dl.run("k1", far, "a.pdf"))
+        assertEquals(t0, store.state("k1").attempts.failAt)
+        clockMs += 1000
+        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), dl.run("k1", far, "a.pdf"))
+    }
+
+    /** Only the first failed attempt with no retry_after is tried again at once. */
     @Test fun firstFailureIsTriedAgainAtOnce() {
         val tries = mutableListOf<Boolean>()
         repeat(5) {
@@ -79,7 +108,6 @@ class FileDownloadTest {
             tries += FileWork.tryAgainNow(run(), store.state("k1").attempts.used)
         }
         assertEquals(listOf(true, false, false, false, false), tries)
-        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), run())
         // a retry_after is waited, never skipped
         assertFalse(FileWork.tryAgainNow(FileDownload.Run.Retry(30), 1))
         assertFalse(FileWork.tryAgainNow(FileDownload.Run.Stopped, 1))
@@ -91,9 +119,11 @@ class FileDownloadTest {
         for (i in 0 until 10) steps += { p -> append(p, i * 100, i * 100 + 100); Fetch.Stopped }
         repeat(10) { assertEquals(FileDownload.Run.Stopped, run()) }
         assertEquals(0, store.state("k1").attempts.used)
-        repeat(5) { steps += { Fetch.Stopped } } // no bytes: these count
-        repeat(5) { assertEquals(FileDownload.Run.Stopped, run()) }
-        assertEquals(FileDownload.Run.Final(FinalCode.FAILED, "Download failed"), run())
+        assertEquals(0L, store.state("k1").attempts.failAt)
+        steps += { Fetch.Stopped } // no bytes: a failure
+        assertEquals(FileDownload.Run.Stopped, run())
+        assertEquals(1, store.state("k1").attempts.used)
+        assertEquals(clockMs / 1000, store.state("k1").attempts.failAt)
     }
 
     /** A killed process leaves its run open; the next start does not count it when it gained bytes. */
