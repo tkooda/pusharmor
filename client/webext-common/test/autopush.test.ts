@@ -290,3 +290,65 @@ test("autopush: the wait doubles up to a 1 h cap", async () => {
   assert.deepEqual(waits.slice(0, 4), [5000, 10000, 20000, 40000]);
   assert.equal(Math.max(...waits), 3_600_000);
 });
+
+test("autopush: a drop under 10 s after hello is a failure, so the second short drop waits the backoff", async () => {
+  const s = setup();
+  await s.ap.start();
+  for (const i of [0, 1]) {
+    const ws = s.sockets[i]!;
+    ws.onopen!();
+    await ws.rx({ messageType: "hello", status: 200, uaid: "U1" });
+    s.advance(9_000);
+    ws.onclose!({ code: 1006 });
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(s.sockets.length, 2);
+  assert.equal(s.timers.at(-1)!.ms, 5000);
+});
+
+test("autopush: a drop after 10 s or more up reconnects at once and starts the backoff over", async () => {
+  const s = setup();
+  await s.ap.start();
+  s.sockets[0]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  s.sockets[1]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.timers.at(-1)!.ms, 5000);
+  s.timers.pop()!.fn();
+  const ws = s.sockets[2]!;
+  ws.onopen!();
+  await ws.rx({ messageType: "hello", status: 200, uaid: "U1" });
+  s.advance(10_000);
+  ws.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.sockets.length, 4);
+  s.sockets[3]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.timers.at(-1)!.ms, 5000);
+});
+
+test("autopush: a drop under 10 s after a good probe waits the backoff and stays direct", async () => {
+  const s = setup();
+  await s.ap.start();
+  s.sockets[0]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  s.sockets[1]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  s.advance(31 * 60_000);
+  s.timers.pop()!.fn();
+  s.sockets[2]!.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(s.modes, ["fallback"]);
+  s.advance(60 * 60_000);
+  s.timers.pop()!.fn();
+  const probe = s.sockets[3]!;
+  probe.onopen!();
+  await probe.rx({ messageType: "hello", status: 200, uaid: "U1" });
+  assert.deepEqual(s.modes, ["fallback", "direct"]);
+  s.advance(5_000);
+  probe.onclose!({ code: 1006 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(s.modes, ["fallback", "direct"]);
+  assert.equal(s.sockets.length, 4);
+  assert.equal(s.timers.at(-1)!.ms, 5000);
+});

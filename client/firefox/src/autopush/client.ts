@@ -16,6 +16,8 @@ const PROBE_EVERY_MS = 60 * 60_000;
 /** Reconnects stop this long after the first failure; wake() starts them again. */
 const GIVE_UP_AFTER_MS = 24 * 60 * 60_000;
 const CLOSE_NO_RECONNECT = 4774;
+/** A connection that was up this long counts as a success when it drops: the backoff starts over. */
+const LISTEN_UP_MS = 10_000;
 
 export interface SocketLike {
   send(data: string): void;
@@ -70,6 +72,8 @@ export class Autopush {
   private stopped = false;
   private probing = false;
   private gaveUp = false;
+  /** When the current socket got a good hello; null before that. */
+  private upAt: number | null = null;
 
   constructor(d: AutopushDeps) {
     this.d = d;
@@ -138,6 +142,7 @@ export class Autopush {
     if (this.stopped) return;
     this.clearTimers();
     this.probing = probe;
+    this.upAt = null;
     const prev = this.ws;
     this.ws = null;
     prev?.close();
@@ -171,6 +176,10 @@ export class Autopush {
       if (ev.code === CLOSE_NO_RECONNECT) {
         void this.toFallback();
         return;
+      }
+      if (this.upAt !== null && this.d.now() - this.upAt >= LISTEN_UP_MS) {
+        this.attempt = 0;
+        this.firstFail = null;
       }
       if (this.probing) this.retryTimer = this.d.setTimer(() => this.connect(true), PROBE_EVERY_MS);
       else void this.failed();
@@ -248,12 +257,14 @@ export class Autopush {
       this.ws?.close();
       return;
     }
-    this.attempt = 0;
-    this.firstFail = null;
+    this.upAt = this.d.now();
     if (this.probing) {
       // probe = hello + ack any notification frames + close; success switches back
       this.mode = "direct";
       this.probing = false;
+      // a new direct run: its fallback and give-up clocks start now; a drop under 10 s still waits
+      this.attempt = 1;
+      this.firstFail = null;
       await this.d.onMode("direct");
     }
     if (f.uaid !== this.state.uaid) {
