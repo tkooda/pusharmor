@@ -41,22 +41,27 @@ def test_broken_cryptography_exits_1_with_one_line(tmp_path):
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "pusharmor.py"), "--help"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout == ""
-    assert r.stderr == ('error: The Python "cryptography" package is missing. Install it with: '
-                        + ("py" if os.name == "nt" else "python3") + " -m pip install --user cryptography\n")
+    exe = subprocess.run([sys.executable, "-c", "import sys; print(sys.executable)"],
+                         capture_output=True, text=True).stdout.strip()
+    assert r.stderr == ('error: The Python "cryptography" package is missing for ' + exe
+                        + ". Install it with: " + exe + " -m pip install --user cryptography\n"
+                        "Details: ModuleNotFoundError: No module named '_cffi_backend'\n")
 
 
-def test_cryptography_hint_on_windows_uses_py(tmp_path):
+def test_missing_cryptography_prints_two_lines_with_details(tmp_path):
     import subprocess
     fake = tmp_path / "cryptography"
     fake.mkdir()
-    (fake / "__init__.py").write_text("raise ImportError('missing')\n")
+    (fake / "__init__.py").write_text("raise ImportError('boom')\n")
     env = dict(os.environ, PYTHONPATH=str(tmp_path))
-    code = "import runpy, sys; sys.platform = 'win32'; runpy.run_path(sys.argv[1], run_name='__main__')"
-    r = subprocess.run([sys.executable, "-c", code, os.path.join(os.path.dirname(HERE), "pusharmor.py")],
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "pusharmor.py"), "--help"],
                        env=env, capture_output=True, text=True)
-    assert r.returncode == 1
-    assert r.stderr == ('error: The Python "cryptography" package is missing. Install it with: '
-                        "py -m pip install --user cryptography\n")
+    assert r.returncode == 1 and r.stdout == ""
+    exe = subprocess.run([sys.executable, "-c", "import sys; print(sys.executable)"],
+                         capture_output=True, text=True).stdout.strip()
+    assert r.stderr == ('error: The Python "cryptography" package is missing for ' + exe
+                        + ". Install it with: " + exe + " -m pip install --user cryptography\n"
+                        "Details: ImportError: boom\n")
 
 
 def test_version_flag_prints_version(capsys):

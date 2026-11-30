@@ -27,9 +27,6 @@ import re
 import unicodedata
 import zlib
 
-CRYPTO_MISSING = ('The Python "cryptography" package is missing. Install it with: '
-                  + ("py" if sys.platform == "win32" else "python3") + " -m pip install --user cryptography")
-
 try:
     from cryptography.exceptions import InvalidSignature, InvalidTag
     from cryptography.hazmat.primitives import hashes
@@ -39,8 +36,10 @@ try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 except (KeyboardInterrupt, SystemExit):
     raise
-except BaseException:  # missing, or broken: no _cffi_backend is ImportError, a Rust panic is BaseException
-    sys.stderr.write("error: " + CRYPTO_MISSING + "\n")
+except BaseException as e:  # missing, or broken: no _cffi_backend is ImportError, a Rust panic is BaseException
+    sys.stderr.write('error: The Python "cryptography" package is missing for ' + sys.executable
+                     + ". Install it with: " + sys.executable + " -m pip install --user cryptography\n"
+                     + "Details: " + type(e).__name__ + ": " + str(e) + "\n")
     sys.exit(1)
 
 VERSION = "0.0.0"
