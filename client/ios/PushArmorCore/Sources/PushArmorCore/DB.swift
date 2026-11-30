@@ -293,6 +293,8 @@ enum Schema {
         "ALTER TABLE peers DROP COLUMN version",
         // when the first counted download run of a file ended without the file (Unix s)
         "ALTER TABLE files ADD COLUMN fail_from INTEGER",
+        // an unknown row: the received inner JSON, parsed again once after an app update
+        "ALTER TABLE history ADD COLUMN raw_json TEXT",
     ]
 
     /// Reads user_version first with no transaction; takes the write lock only when a

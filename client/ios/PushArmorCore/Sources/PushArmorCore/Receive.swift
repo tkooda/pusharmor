@@ -259,6 +259,53 @@ extension Core {
         }
     }
 
+    /// The History type and content of a url, text, tel or file message (a file row is named at
+    /// `now`, Unix s); nil for any other type.
+    static func contentRow(_ c: MessageContent, now: Int64) -> (type: String, content: String)? {
+        switch c {
+        case .url(let s), .text(let s), .tel(let s):
+            var type = "text", content = s
+            if case .url = c, let u = URLRule.parse(s) { type = "url"; content = u.href }
+            if case .tel = c, PhoneDetection.isPhone(s) { type = "tel" }
+            return (type, content)
+        case .file(let f):
+            return ("file", FileFlow.name(f.name, timeSec: now))
+        default:
+            return nil
+        }
+    }
+
+    /// Settings key: the app version that last parsed the unknown rows again.
+    public static let reparsedVersionKey = "reparsed_version"
+
+    /// Once per app version (`version`, e.g. "0.0.60+61"): every unknown row with its stored JSON
+    /// that this version now reads becomes the row a receive would have stored, in place (same
+    /// rowid, time, device, direction and read state). Quiet: no notification, no download
+    /// start, no message sent. A file gets its files record as an arrival that did not start a
+    /// download, which only the Download button starts. Rows this version still does not read stay unknown with their JSON.
+    public func reparseUnknownRows(version: String) throws {
+        guard try store.setting(Core.reparsedVersionKey) != version else { return }
+        let now = clock()
+        try store.db.write {
+            let rows = try store.db.query("SELECT rowid, created_local, raw_json FROM history WHERE type = 'unknown' AND raw_json IS NOT NULL")
+            for row in rows {
+                guard let rowid = row.int("rowid"), let created = row.int("created_local"), let raw = row.text("raw_json"),
+                      let j = try? InnerJSON.parse(Data(raw.utf8)), let c = Core.contentRow(j.content, now: created) else { continue }
+                try store.db.exec("UPDATE history SET type = ?, content = ?, msg_id = ?, raw_json = NULL WHERE rowid = ?",
+                                  [.text(c.type), .text(c.content), .opt(j.id), .int(rowid)])
+                if case .file(let f) = j.content {
+                    var rec = Core.receivedFile(f, historyRowid: rowid, now: now)
+                    rec.name = c.content
+                    rec.created = created
+                    // waits for the Download button: no automatic download, now or at a later catch-up
+                    if rec.state == "pending" { rec.code = Core.manualOnlyCode }
+                    try store.addFile(rec)
+                }
+            }
+            try store.setSetting(Core.reparsedVersionKey, version)
+        }
+    }
+
     /// Step 9: the acceptance table, inside the step 8 transaction.
     func apply(_ r: ReceivePipeline.Result, me: PeerId, mode: ReceiveMode, now: Int64) throws -> Applied? {
         guard let from = r.verifiedFrom, let j = r.json, let w = r.windowAfter, let pid = r.pairingId,
@@ -267,12 +314,10 @@ extension Core {
         p.missing = false
         var a = Applied()
         switch j.content {
-        case .url(let s), .text(let s), .tel(let s):
-            var type = "text", content = s
-            if case .url = j.content, let u = URLRule.parse(s) { type = "url"; content = u.href }
-            if case .tel = j.content, PhoneDetection.isPhone(s) { type = "tel" }
+        case .url, .text, .tel:
+            guard let c = Core.contentRow(j.content, now: now) else { return nil }
             try store.savePeer(p)
-            let rowid = try store.addMessage(dir: .incoming, peer: from, type: type, content: content, n: j.n, pairingId: pid,
+            let rowid = try store.addMessage(dir: .incoming, peer: from, type: c.type, content: c.content, n: j.n, pairingId: pid,
                                              read: false, results: nil, now: now, msgId: j.id)
             a.rowid = rowid
             a.newMessage = true
@@ -280,9 +325,10 @@ extension Core {
             return a
         case .file(let f):
             // the file row (content: the file name); its transfer state is the files record
+            guard let c = Core.contentRow(j.content, now: now) else { return nil }
             try store.savePeer(p)
-            let rowid = try store.addMessage(dir: .incoming, peer: from, type: "file",
-                                             content: FileFlow.name(f.name, timeSec: now), n: j.n,
+            let rowid = try store.addMessage(dir: .incoming, peer: from, type: c.type,
+                                             content: c.content, n: j.n,
                                              pairingId: pid, read: false, results: nil, now: now, msgId: j.id)
             a.rowid = rowid
             // a file already past expires is stored expired (never downloaded); its notification is
@@ -293,10 +339,12 @@ extension Core {
             return a
         case .unknown(let k):
             // a row with no actions that shows S.unknownType (content: the raw type key), stored
-            // like a text row; the notification stays the generic fallback
+            // like a text row with the received JSON, parsed again after an app update; the
+            // notification stays the generic fallback
             try store.savePeer(p)
             a.rowid = try store.addMessage(dir: .incoming, peer: from, type: "unknown", content: k, n: j.n,
-                                           pairingId: pid, read: false, results: nil, now: now, msgId: j.id)
+                                           pairingId: pid, read: false, results: nil, now: now, msgId: j.id,
+                                           rawJSON: r.raw.map { String(decoding: $0, as: UTF8.self) })
             a.newMessage = true
             a.banner = Banner.fallback
             return a

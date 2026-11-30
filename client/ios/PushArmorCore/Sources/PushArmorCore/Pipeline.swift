@@ -54,6 +54,8 @@ public enum ReceivePipeline {
         /// A verified message from an approved sender in a newer format version: the app shows
         /// S.newerVersion once.
         public var newerVersion = false
+        /// Accept outcome only: the inflated inner JSON as received.
+        public var raw: Data? = nil
 
         static func drop(_ from: PeerId? = nil) -> Result {
             Result(outcome: .unreadable, verifiedFrom: from, unknownFrom: nil, json: nil, name: nil, windowAfter: nil, pairingId: nil)
@@ -155,6 +157,7 @@ public enum ReceivePipeline {
         var r = Result(outcome: .accept, verifiedFrom: from, unknownFrom: nil, json: j, name: name, windowAfter: nil,
                        pairingId: p.pairingId)
         r.newerVersion = j.v > 1 && p.ruling == .approved
+        r.raw = raw
         switch w.outcome(j.n, control: isControl(j.content), hasHistory: hasHistory(from, j.n)) {
         case .accept: break
         case .invalid:

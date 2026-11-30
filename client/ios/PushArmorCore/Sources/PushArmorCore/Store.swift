@@ -121,7 +121,7 @@ public struct HistoryRow: Sendable {
     public var rowid: Int64
     public var dir: HistoryDir
     public var peerId: String?
-    public var type: String          // url | text | tel | file (content: the file name) | event | unknown (content: the raw type key)
+    public var type: String          // url | text | tel | file (content: the file name) | event | unknown (content: the raw type key; the JSON in raw_json)
     public var content: String
     public var n: Int64?
     public var pairingId: Data?
@@ -457,11 +457,11 @@ public final class Store: @unchecked Sendable {
 
     @discardableResult
     public func addMessage(dir: HistoryDir, peer: PeerId, type: String, content: String, n: UInt64?, pairingId: Data?,
-                           read: Bool, results: String?, now: Int64, msgId: String? = nil) throws -> Int64 {
+                           read: Bool, results: String?, now: Int64, msgId: String? = nil, rawJSON: String? = nil) throws -> Int64 {
         try db.write {
-            try db.exec("INSERT INTO history (dir, peer_id, type, content, n, pairing_id, read, results, created_local, msg_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            try db.exec("INSERT INTO history (dir, peer_id, type, content, n, pairing_id, read, results, created_local, msg_id, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         [.text(dir.rawValue), .text(peer.text), .text(type), .text(content), .opt(n.map { Int64($0) }),
-                         .opt(pairingId), .bool(read), .opt(results), .int(now), .opt(msgId)])
+                         .opt(pairingId), .bool(read), .opt(results), .int(now), .opt(msgId), .opt(rawJSON)])
             let id = db.lastInsertRowId
             try capHistory()
             return id

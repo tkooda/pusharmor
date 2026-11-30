@@ -209,6 +209,10 @@ final class AppModel: ObservableObject {
             }
             if let store = store, let keys = try env.keychain.bootstrap(store: store) {
                 core = env.makeCore(store: store, keys: keys)
+                // once after an app update: unknown rows this version reads become their usual rows;
+                // a failure leaves them as they are and the next launch tries again
+                let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+                try? core?.reparseUnknownRows(version: AppEnvironment.version + "+" + build)
             }
         } catch let stop as KeyBootstrap.Stop {
             // nothing was changed or deleted

@@ -127,11 +127,16 @@ extension Core {
         return FileRules.catchUpDue(size: f.size, expires: f.expires ?? 0, picker: picker, localNowSec: clock())
     }
 
+    /// The code of a pending received file that only the Download button starts (a row parsed
+    /// again after an app update): catch-up skips it; the button's start clears it.
+    static let manualOnlyCode = "manual_only"
+
     /// Catch-up (app open, open from a notification, network change): the pending received files to
     /// download now. A file without room gets the storage error (final, Retry stays).
     public func fileCatchUp(network: FileRules.Network, lowData: Bool, free: Int64?) throws -> [FileRecord] {
         var out: [FileRecord] = []
-        for var f in try store.files(dir: .incoming, states: ["pending"]) where fileDue(f, network: network, lowData: lowData) {
+        for var f in try store.files(dir: .incoming, states: ["pending"])
+        where f.code != Core.manualOnlyCode && fileDue(f, network: network, lowData: lowData) {
             if !FileRules.enoughStorage(free: free, size: f.size) {
                 f.state = "failed"
                 f.code = FileRules.FinalCode.storage.rawValue
