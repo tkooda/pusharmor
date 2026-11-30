@@ -189,6 +189,9 @@ class HistoryRecipientsTest {
             pairingId = null, at = System.currentTimeMillis(), read = true, results = "", count = 1)
         val (c, v) = show(listOf(received("from laptop", laptop), received("from phone", phone)), "from phone")
         fun chip() = nodes(v).filter { text(it) == "Laptop" }.minBy { it.boundsInWindow.top }
+        // The chip may not be composed yet: wait, bounded, before the first tap.
+        val ready = System.currentTimeMillis() + 5_000
+        while (nodes(v).none { text(it) == "Laptop" } && System.currentTimeMillis() < ready) { Thread.sleep(20); frames(v) }
         tap(v, chip())
         assertTrue(nodes(v).any { text(it) == "from laptop" })
         assertFalse(nodes(v).any { text(it) == "from phone" })

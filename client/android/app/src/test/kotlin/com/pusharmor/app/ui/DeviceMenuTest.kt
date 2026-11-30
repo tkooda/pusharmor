@@ -114,7 +114,8 @@ class DeviceMenuTest {
         idle()
         var more: SemanticsNode? = null
         // Room loads the device on another thread.
-        for (i in 0 until 100) {
+        val ready = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < ready) {
             more = nodes(a.window.decorView).firstOrNull { n ->
                 n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == "More options for \"Galaxy S23\"" } == true
             }

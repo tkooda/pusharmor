@@ -87,6 +87,10 @@ class CannotReceiveCardTest {
     }
 
     private fun tap(a: android.app.Activity, label: String) {
+        // The node may not be composed yet: wait, bounded, before the first interaction.
+        val ready = System.currentTimeMillis() + 5_000
+        while (nodes(a).none { text(it) == label || it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true } &&
+            System.currentTimeMillis() < ready) { Thread.sleep(20); idle() }
         var n: SemanticsNode? = nodes(a).first { text(it) == label || it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true }
         while (n != null && n.config.getOrNull(SemanticsActions.OnClick) == null) n = n.parent
         unstickFrames()
