@@ -534,6 +534,11 @@ jobs:
           [ -n "$rt" ] || { echo "no available iOS $OLDEST_IOS runtime"; xcrun simctl list runtimes; exit 1; }
           udid="$(xcrun simctl create "PushArmor iOS $OLDEST_IOS" "$OLDEST_DEVICE" "$rt")"
           echo "runtime $rt, device $udid"
+          # Boot the new device and wait for first boot to finish before the
+          # tests run; first-boot setup can unlink files in the device data
+          # directory while tests already use them.
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
           echo "dest=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
       - name: XcodeGen (pinned, SHA-256 checked) and generate the project
         run: |
