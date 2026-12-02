@@ -129,3 +129,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 - `pusharmor -v` shows the version, like `pusharmor --version`.
 - `pusharmor listen` retries instead of exiting, and honors the relay server's wait.
 - A missing `cryptography` package now names the Python and the error.
+
+## Changes since 0.0.65
+
+- When the relay server needs a newer version, the message says how to update for the way
+  PushArmor was installed: pipx, uv, pip, or a downloaded `pusharmor.py`.
