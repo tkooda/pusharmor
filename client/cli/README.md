@@ -134,3 +134,7 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 
 - When the relay server needs a newer version, the message says how to update for the way
   PushArmor was installed: pipx, uv, pip, or a downloaded `pusharmor.py`.
+
+## Changes since 0.0.66
+
+- None: 1.0.0 is the first stable release, with the same features as 0.0.66.

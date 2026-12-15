@@ -1,1 +1,1 @@
-History now keeps messages that this version cannot show yet, and shows them properly after an update.
+PushArmor 1.0 is the first stable release. It has the same features as the previous version.
