@@ -162,7 +162,7 @@ struct SettingsView: View {
                         Spacer(minLength: 0)
                     }
                     .accessibilityElement(children: .combine)
-                    Text("License: MIT")
+                    Text("License: AGPL-3.0")
                     if let u = URL(string: "https://github.com/pusharmor/pusharmor") {
                         Link("Source", destination: u)
                     }

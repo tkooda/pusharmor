@@ -37,7 +37,7 @@ See the README in each directory for details.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+AGPL-3.0, see [LICENSE](LICENSE).
 
 ## Releasing
 
