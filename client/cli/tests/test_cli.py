@@ -65,9 +65,9 @@ def answers(monkeypatch, *items):
     monkeypatch.setattr(pa, "input", lambda prompt="": next(it), raising=False)
 
 
-def q(name):
-    """A device name as the CLI quotes it: {UNKNOWN} has no quotes."""
-    return name if name == "{UNKNOWN}" else '"%s"' % name
+def q(name, pid):
+    """A device name as the CLI quotes it in a sentence: a device without a name is "device NNN-NNN-NNN"."""
+    return "device " + pa.device_id(pid) if name == "{UNKNOWN}" else '"%s"' % name
 
 
 def run(cfg, *argv):
@@ -246,7 +246,7 @@ def test_devices_is_safe_in_scripts(net, tmp_path, monkeypatch, capsys):
     lines = out.splitlines()
     assert lines[0].split() == ["ID", "ADDED", "PLATFORM", "STATUS", "NAME"]
     assert [x.split()[0] for x in lines[1:]] == [pa.device_id(idb), pa.device_id(ida)]
-    assert "wants to pair. Run: pusharmor pair " in err and "Run: `pusharmor pair` to continue" in err
+    assert "wants to pair, run this to proceed:  pusharmor pair " in err and "Run: `pusharmor pair` to continue" in err
     assert all(x.startswith("info: ") for x in err.splitlines()), err
     for fmt in ("--tsv", "--json"):
         assert run(b, "devices", fmt) == 0
@@ -295,7 +295,7 @@ def test_device_id_must_match_exactly():
     with pytest.raises(pa.Fail) as e:
         pa.match_device(cx, d, pa.device_id(one), [one, two, three])
     assert e.value.args[0].splitlines()[0].startswith("3 devices have the Device ID ")
-    assert e.value.args[0].splitlines()[0].endswith('"one", "two", and {UNKNOWN}')
+    assert e.value.args[0].splitlines()[0].endswith('"one", "two", and device %s' % pa.device_id(three))
 
 
 def _dup_ids():
@@ -901,7 +901,7 @@ def test_pair_prompt_answers(answer, paired, net, tmp_path, monkeypatch, capsys)
     pair_with_b_answer(monkeypatch, net, a, b, ida, idb, answer)
     name = pa.peer_label(state(b)["peers"][ida])
     assert len(pair_with_b_answer.prompts) == 1
-    assert re.fullmatch(r'Does (".+"|\{UNKNOWN\}) show the same code\? \[y/N\] ', pair_with_b_answer.prompts[0])
+    assert re.fullmatch(r'Does (".+"|device \d{3}-\d{3}-\d{3}) show the same code\? \[y/N\] ', pair_with_b_answer.prompts[0])
     out = capsys.readouterr().err
     assert ('Paired with "%s".' % name in out) == paired
 
@@ -923,7 +923,7 @@ def test_failed_reject_says_unable_to_reject(net, tmp_path, monkeypatch, capsys)
     capsys.readouterr()
     assert pair_with_b_answer(monkeypatch, net, a, b, ida, idb, "n") == pa.EXIT_TEMP
     name = pa.peer_label(state(b)["peers"][ida])
-    assert 'error: Unable to reject %s. %s' % (q(name), pa.SERVER_DOWN) in capsys.readouterr().err.splitlines()
+    assert 'error: Unable to reject %s. %s' % (q(name, ida), pa.SERVER_DOWN) in capsys.readouterr().err.splitlines()
 
 
 def test_failed_confirm_says_unable_to_confirm(net, tmp_path, monkeypatch, capsys):
@@ -933,7 +933,7 @@ def test_failed_confirm_says_unable_to_confirm(net, tmp_path, monkeypatch, capsy
     capsys.readouterr()
     assert pair_with_b_answer(monkeypatch, net, a, b, ida, idb, "y") == 1
     name = pa.peer_label(state(b)["peers"][ida])
-    assert 'error: Unable to confirm %s. It is not paired with this device.' % q(name) \
+    assert 'error: Unable to confirm %s. It is not paired with this device.' % q(name, ida) \
         in capsys.readouterr().err.splitlines()
 
 
@@ -995,9 +995,9 @@ def test_abort_then_decides_the_new_commit(net, tmp_path, monkeypatch, capsys):
     assert e["role"] == "X" and e["c_N"] == pa.b64e(b"d" * 32)
     err = capsys.readouterr().err
     assert 'failed. Run: `pusharmor pair %s` to start again.' % pa.device_id(ida) in err
-    assert "wants to pair. Run: pusharmor pair %s" % pa.device_id(ida) in err
+    assert "wants to pair, run this to proceed:  pusharmor pair %s" % pa.device_id(ida) in err
     # the name is quoted once, never doubled
-    assert 'Pairing with {UNKNOWN} failed.' in err and 'info: {UNKNOWN} wants to pair.' in err
+    assert 'Pairing with device %s failed.' % pa.device_id(ida) in err and 'info: Device %s wants to pair,' % pa.device_id(ida) in err
     assert '""' not in err
 
 
@@ -1246,7 +1246,7 @@ def test_a_commit_sent_again_shows_one_notice_per_run(net, tmp_path, monkeypatch
     capsys.readouterr()
     assert run(b, "devices") == 0
     err = capsys.readouterr().err
-    assert err.count("wants to pair. Run: pusharmor pair %s" % pa.device_id(ida)) == 1, err
+    assert err.count("wants to pair, run this to proceed:  pusharmor pair %s" % pa.device_id(ida)) == 1, err
 
 
 @pytest.mark.parametrize("status, body, slept, code", [
@@ -1320,10 +1320,35 @@ def test_another_device_that_wants_to_pair_is_shown_once(net, tmp_path, monkeypa
     cx.refresh()
     cx.target = "x" * 40
     with cx.store.state(write=False) as d:
-        notes = [pa.pair_note(cx, d, ida, '%s wants to pair. Compare the code: pusharmor pair %s'),
-                 pa.pair_note(cx, d, ida, '%s wants to pair. Run: pusharmor pair %s')]
+        notes = [pa.pair_note(cx, d, ida, pa.PAIR_ASK, pa.device_id(ida)),
+                 pa.pair_note(cx, d, ida, pa.PAIR_ASK, pa.device_id(ida))]
         name = pa.peer_label(d["peers"][ida])
-    assert notes == [("info", '%s also wants to pair. Run: pusharmor pair %s' % (q(name), pa.device_id(ida))), None]
+    assert notes == [("info", '%s also wants to pair. Run: pusharmor pair %s' % (pa.cap(q(name, ida)), pa.device_id(ida))), None]
+
+
+def test_a_device_without_a_name_is_named_by_its_device_id_in_sentences(net, tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    ida, idb = login(monkeypatch, a), login(monkeypatch, b)
+    sid = pa.device_id(ida)
+    cx = pa.Ctx(b)
+    cx.setup()
+    cx.refresh()
+    with cx.store.state() as d:
+        d["peers"][ida]["name"] = ""
+    with cx.store.state(write=False) as d:
+        assert pa.said(d, ida) == "device " + sid
+        assert pa.pair_note(cx, d, ida, '%s wants to pair again. Run: pusharmor pair %s') == (
+            "info", "Device %s wants to pair again. Run: pusharmor pair %s" % (sid, sid))
+        assert pa.pair_note(cx, d, ida, 'Pairing with %s is in progress. (%s)') == (
+            "info", "Pairing with device %s is in progress. (%s)" % (sid, sid))
+    prompts = []
+    monkeypatch.setattr(pa, "ask", lambda prompt="": prompts.append(prompt) or "n")
+    run(b, "delete", sid)
+    assert prompts == ["Remove device %s from your account? Device %s must log in again and pair with every device "
+                       "again. [y/N] " % (sid, sid)]
+    capsys.readouterr()
+    assert run(b, "devices") == 0  # the device list keeps {UNKNOWN}
+    assert [x for x in capsys.readouterr().out.splitlines() if x.startswith(sid)][0].endswith("  {UNKNOWN}")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="no POSIX modes on Windows")
@@ -2476,7 +2501,7 @@ def test_pair_result_word_is_never_shown_raw(net, tmp_path, monkeypatch, capsys)
     assert run(a, "pair", pa.device_id(idb)) == 1
     name = pa.peer_label(state(a)["peers"][idb])
     err = capsys.readouterr().err.splitlines()
-    assert err[-1] == 'error: Unable to pair with %s. It is not paired with this device.' % q(name)
+    assert err[-1] == 'error: Unable to pair with %s. It is not paired with this device.' % q(name, idb)
     assert not any("Unable to continue" in x for x in err)
 
 
@@ -3013,6 +3038,33 @@ def at_compare_codes(lo, hi):
     assert {el["role"], eh["role"]} == {"N", "X"}
 
 
+def pairing_lines(err):
+    return [x for x in err.splitlines() if "pair" in x]
+
+
+@pytest.mark.parametrize("new_run", [False, True])
+def test_a_pairing_request_shows_one_line_with_the_command(new_run, net, tmp_path, monkeypatch, capsys):
+    """One line on the commit and none on the open; a run that did not show the commit shows it on the open."""
+    a, b = Dev(monkeypatch, net, tmp_path / "a"), Dev(monkeypatch, net, tmp_path / "b")
+    for d in (a, b):
+        d.take()  # the login probe
+    b.cx.mode = "listen"
+    line = "info: Device %s wants to pair, run this to proceed:  pusharmor pair %s" % ((pa.device_id(a.id),) * 2)
+    capsys.readouterr()
+    a.tap(b)
+    assert b.pump() == 1  # the commit
+    assert pairing_lines(capsys.readouterr().err) == [line]
+    assert a.pump() == 1  # b's reply: a sends the open
+    if new_run:
+        b.cx = pa.Ctx(str(b.cfg))
+        b.cx.need()
+        b.cx.mode = "listen"
+    capsys.readouterr()
+    assert b.pump() == 1  # the open
+    assert b.entry(a)["state"] == "shown"
+    assert pairing_lines(capsys.readouterr().err) == ([line] if new_run else [])
+
+
 def test_crossing_simultaneous_taps(net, tmp_path, monkeypatch):
     lo, hi = two_devs(monkeypatch, net, tmp_path)
     lo.tap(hi)
@@ -3158,10 +3210,10 @@ def test_pair_again_sends_the_open_again_and_says_when_it_fails(net, tmp_path, m
     short = pa.device_id(hi.id)
     assert capsys.readouterr().err.splitlines()[-1] == (
         'warning: Unable to continue pairing with %s. %s Run: `pusharmor pair %s` to try again.'
-        % (q(pa.peer_label(state(lo.cfg)["peers"][hi.id])), pa.SERVER_DOWN, short))
+        % (q(pa.peer_label(state(lo.cfg)["peers"][hi.id]), hi.id), pa.SERVER_DOWN, short))
     assert run(lo.cfg, "pair", pa.device_id(hi.id)) == 1
     assert capsys.readouterr().err.splitlines()[-1] == 'error: Unable to pair with %s. %s' % (
-        q(pa.peer_label(state(lo.cfg)["peers"][hi.id])), pa.SERVER_DOWN)
+        q(pa.peer_label(state(lo.cfg)["peers"][hi.id]), hi.id), pa.SERVER_DOWN)
 
 
 def test_duplicate_reply_on_a_shown_entry_is_harmless(net, tmp_path, monkeypatch, capsys):
@@ -3799,7 +3851,7 @@ def test_listen_without_files_prints_name_size_expires_and_a_line_per_file(net, 
     code, cap = _listen_files(net, b, capsys)
     assert "Type: file\n" in cap.out and "Body: a b.txt\nSize: 10 bytes\nExpires: " in cap.out
     assert "File: not downloaded\n" in cap.out and "--files" not in cap.out
-    who = q(pa.peer_label(state(b)["peers"][ida]))
+    who = q(pa.peer_label(state(b)["peers"][ida]), ida)
     line = ('info: Not saved: "%s" from %s. Run `pusharmor listen --files DIR`, then send the file again '
             "from that device.\n")
     assert cap.err.count(line % ("a b.txt", who)) == 2

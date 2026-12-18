@@ -134,3 +134,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 
 - When the relay server needs a newer version, the message says how to update for the way
   PushArmor was installed: pipx, uv, pip, or a downloaded `pusharmor.py`.
+
+## Changes since 1.0.0
+
+- Incoming pairing requests now show one clear line with the command to run.
+- Messages name a device that has not sent its name yet by its Device ID, like device 547-000-234.
