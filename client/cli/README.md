@@ -138,3 +138,8 @@ Do not restore the config directory (the one holding `keys/` and `devices.toml`)
 ## Changes since 0.0.66
 
 - None: 1.0.0 is the first stable release, with the same features as 0.0.66.
+
+## Changes since 1.0.0
+
+- Incoming pairing requests now show one clear line with the command to run.
+- Messages name a device that has not sent its name yet by its Device ID, like device 547-000-234.

@@ -2215,17 +2215,22 @@ def said(d, pid, p=None):
     """A device's name in a message, in double quotes. A paired device's Device ID follows only when
     another paired device has the same name (ignoring case); a device that is not paired (rejected,
     waiting, or removed) gets its ID when any other device has that name: "Pixel 8" (907-331-064).
-    This device's own name does not count."""
+    This device's own name does not count. A device without a name is "device 907-331-064"."""
     p = p or d["peers"].get(pid)
     name = peer_label(p)
     if not p or not p["name"]:
-        return name
+        return "device " + device_id(pid)
     mine = is_paired(p)
     others = [name_display(q["name"]) for i, q in d["peers"].items()
               if i != pid and q["name"] and (is_paired(q) or not mine)]
     if any(o.lower() == name.lower() for o in others):
         return '"%s" (%s)' % (name, device_id(pid))
     return '"%s"' % name
+
+
+def cap(text):
+    """text with its first letter upper case, for a name that starts a sentence."""
+    return text[:1].upper() + text[1:]
 
 
 def unique_default(base, taken):
@@ -2407,7 +2412,7 @@ def open_fetched_remove(d, k, b, m):
     q = d["peers"].pop(b, None)
     d["pairs"].pop(b, None)
     if q:
-        log("info", '%s was removed from your account.' % said(d, b, q))
+        log("info", '%s was removed from your account.' % cap(said(d, b, q)))
 
 
 def reconcile_allow(cx):
@@ -2595,13 +2600,13 @@ def act(cx, d, r, p, notes):
         if p["ruling"] == "approved":
             p.update(approves_me=True, approve_verified=True, get_after_verify=False, pending_approve_n=0)
             d["pairs"].pop(frm, None)
-            notes.append(("info", '%s confirmed this device.' % said(d, frm, p)))
+            notes.append(("info", '%s confirmed this device.' % cap(said(d, frm, p))))
         else:
             p["pending_approve_n"] = n
     elif t == "rename":
         if n > p["name_n"]:
             p["name"], p["name_n"] = v["name"], n
-            notes.append(("info", '%s is now named "%s".' % (who, name_display(v["name"]))))
+            notes.append(("info", '%s is now named "%s".' % (cap(who), name_display(v["name"]))))
     elif t == "remove":
         if v == cx.me:
             return REMOVED, None
@@ -2609,17 +2614,17 @@ def act(cx, d, r, p, notes):
         q = d["peers"].pop(v, None)
         d["pairs"].pop(v, None)
         if q:
-            notes.append(("info", '%s was removed from your account.' % gone))
+            notes.append(("info", '%s was removed from your account.' % cap(gone)))
     elif t == "delete":
         return "The account was deleted on another device.", None
     elif t in ("logout", "login"):
         if n > p["logout_n"]:
             p["logged_out"], p["logout_n"] = t == "logout", n
-        notes.append(("info", '%s %s.' % (who, "logged out" if t == "logout" else "logged in")))
+        notes.append(("info", '%s %s.' % (cap(who), "logged out" if t == "logout" else "logged in")))
     elif t == "deny":
         p["denies_me"], p["approves_me"] = True, False
         d["pairs"].pop(frm, None)
-        notes.append(("info", '%s rejected this device.' % who))
+        notes.append(("info", '%s rejected this device.' % cap(who)))
     return None, None
 
 
@@ -2660,17 +2665,20 @@ def receive_pair(cx, pt):
                 % (said(d, frm, p), pair_reason(r), device_id(frm)))
 
 
-def pair_note(cx, d, x, text):
+PAIR_ASK = "Device %s wants to pair, run this to proceed:  pusharmor pair %s"
+
+
+def pair_note(cx, d, x, text, who=None):
     """A pairing line for stderr, unless `pair` already runs for this device. While `pair` runs for another
-    device, a request from this one shows once, as "also wants to pair"."""
+    device, a request from this one shows once, as "also wants to pair". who: the first %s, else the name."""
     if cx.target == x:
         return None
     if cx.target and "wants to pair" in text:
         if x in cx.also:
             return None
         cx.also.add(x)
-        text = '%s also wants to pair. Run: pusharmor pair %s'
-    return ("info", text % (said(d, x), device_id(x)))
+        text, who = '%s also wants to pair. Run: pusharmor pair %s', None
+    return ("info", cap(text % (who or said(d, x), device_id(x))))
 
 
 def on_commit(cx, frm, c_n, listed):
@@ -2708,7 +2716,7 @@ def on_commit(cx, frm, c_n, listed):
         if asks and frm in cx.told:
             pass  # a pairing request shows once per run, however often it comes
         elif notice in ("commit", "represent"):
-            notes.append(pair_note(cx, d, frm, '%s wants to pair. Run: pusharmor pair %s'))
+            notes.append(pair_note(cx, d, frm, PAIR_ASK, device_id(frm)))
         elif notice == "crossing":
             notes.append(pair_note(cx, d, frm, 'Pairing with %s is in progress. (%s)'))
             again = e["msg"]  # X may never have got this device's commit: send the stored one again
@@ -2759,7 +2767,8 @@ def on_open(cx, d, e, p, o, notes):
     pin_peer(p, o["sign_pub"], o["enc_pub"], pairing_id(o["r"], r_x))
     e.update(state="shown", fingerprint=sas(o["sign_pub"], o["enc_pub"], k["sign_pub"], k["enc_pub"], o["r"], r_x),
              sign_pub=b64e(o["sign_pub"]), enc_pub=b64e(o["enc_pub"]))
-    notes.append(pair_note(cx, d, frm, '%s wants to pair. Compare the code: pusharmor pair %s'))
+    if frm not in cx.told:  # the request was not shown in this run: show it now, once
+        notes.append(pair_note(cx, d, frm, PAIR_ASK, device_id(frm)))
 
 
 def post_pair(cx, x, kind, c):
@@ -3661,7 +3670,7 @@ def match_device(cx, d, text, ids, pick=False):
     if len(hits) > 1 and pick and stdin_tty() and sys.stderr is not None and sys.stderr.isatty():
         return pick_device(cx, d, hits)
     if len(hits) > 1:
-        q = [label if label == UNKNOWN_NAME else '"%s"' % label
+        q = ["device " + text if label == UNKNOWN_NAME else '"%s"' % label
              for label in (name_display(d["name"]) if i == cx.me else peer_label(d["peers"].get(i)) for i in hits)]
         names = q[0] + " and " + q[1] if len(q) == 2 else ", ".join(q[:-1]) + ", and " + q[-1]
         raise Fail("%s devices have the Device ID %s: %s\nRemove one of them with `pusharmor delete %s` or in the PushArmor app"
@@ -3940,7 +3949,7 @@ def cmd_listen(cx, args):
                 rec["error"] = str(e)
                 log("warning", str(e))
         if rec["type"] == "file" and folder is None:
-            who = rec["name"] if rec["name"] == UNKNOWN_NAME else '"%s"' % rec["name"]
+            who = "device " + rec["from"] if rec["name"] == UNKNOWN_NAME else '"%s"' % rec["name"]
             log("info", 'Not saved: "%s" from %s. Run `pusharmor listen --files DIR`, then send the file again '
                 "from that device." % (short_name(rec["body"]), who))
         if args.exec:
@@ -4200,7 +4209,7 @@ def cmd_delete(cx, args):
         q = "Remove this device from your account? It must log in again and pair with every device again. [y/N] "
     else:
         q = ("Remove %s from your account? %s must log in again and pair with every device again. [y/N] "
-             % (name, name))
+             % (name, cap(name)))
     if not args.yes:
         if not stdin_tty():
             raise Fail("Removing needs your answer in a terminal. Add --yes to remove without asking.", EXIT_USAGE)
